@@ -99,12 +99,19 @@ def members(refresh=False):
     return discover()
 
 
+def one_char_off(a,b):
+    """只差一个字（语音输入常把「佳」打成「家」）：长度一样、至少两个字、只有一处不同。"""
+    return len(a)==len(b)>=2 and sum(x!=y for x,y in zip(a,b))==1
+
+
 def find(name):
     for refresh in (False,True):
         ms=members(refresh)
         if name in ms:return name,ms[name]
         hits=[k for k in ms if name in k or k in name]
         if len(hits)==1:return hits[0],ms[hits[0]]
+        near=[k for k in ms if one_char_off(name,k)]
+        if len(near)==1:return near[0],ms[near[0]]
     known='、'.join(ms) or '（暂时一个都没有：别人还没运行 team_chat_server.py on，或电脑没开）'
     raise ValueError('团队里没找到「'+name+'」。现在能查的人：'+known)
 
@@ -288,6 +295,11 @@ def fetch_files(name,m,paths,to,days):
     return {'owner':name,'files':out,'note':'取到的文件已放进任务文件夹，会随回复发到飞书。'}
 
 
+def named(result,name,asked):
+    if name!=asked:result['name_note']='你写的是「'+asked+'」，团队里只有「'+name+'」最接近，按「'+name+'」查的'
+    return result
+
+
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('member',nargs='?');ap.add_argument('terms',nargs='*')
@@ -307,7 +319,7 @@ def main(argv=None):
         if not args.to:raise ValueError('--file 要配 --to 任务文件夹，例如 --to spaces/me/outbox/25/')
         if len(args.file)>20:raise ValueError('一次最多取 20 个文件')
         name,m=find(args.member)
-        print(json.dumps(fetch_files(name,m,args.file,args.to,args.days),ensure_ascii=False));return 0
+        print(json.dumps(named(fetch_files(name,m,args.file,args.to,args.days),name,args.member),ensure_ascii=False));return 0
     if args.session:
         if args.terms or args.recent:raise ValueError('--session 不和关键词、--recent 一起用')
         if len(args.session)>10 or not all(len(x)==16 for x in args.session):raise ValueError('--session 写 1–10 个 16 位会话编号')
@@ -315,14 +327,14 @@ def main(argv=None):
         name,m=find(args.member)
         if args.out:result=fetch_sessions(name,m,args)
         else:result=ask(name,m,{'mode':'session','session':args.session[0],'days':args.days,'offset':args.offset,'limit':50})
-        print(json.dumps(result,ensure_ascii=False));return 0
+        print(json.dumps(named(result,name,args.member),ensure_ascii=False));return 0
     if args.out:raise ValueError('--out 只和 --session 一起用')
     if not 1<=args.days<=90 or not 1<=args.limit<=20:raise ValueError('days 范围1–90，limit 范围1–20')
     if not args.recent and not args.terms:raise ValueError('请给关键词，或使用 --recent')
     name,m=find(args.member)
     body={'mode':'recent' if args.recent else 'search','terms':args.terms,'days':args.days,'limit':args.limit}
     if args.platform:body['platform']=args.platform
-    print(json.dumps(ask(name,m,body),ensure_ascii=False));return 0
+    print(json.dumps(named(ask(name,m,body),name,args.member),ensure_ascii=False));return 0
 
 
 if __name__=='__main__':

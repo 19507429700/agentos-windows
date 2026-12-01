@@ -100,6 +100,7 @@ class TeamChatTest(unittest.TestCase):
         self.assertEqual(ai.clean_text('<turn_aborted>x</turn_aborted>'),'')
 
     def test_discovery_finds_members_and_marks_offline(self):
+        import time
         url=self.start()
         devices=[(url,True,'pc1','me@github'),('https://laptop.example.ts.net',False,'laptop','aiyj@github'),
                  ('https://nobody.example.ts.net',True,'printer','x@github')]
@@ -116,6 +117,11 @@ class TeamChatTest(unittest.TestCase):
             self.assertFalse(ms['阿毅']['online'])
             with self.assertRaises(ValueError):client.find('不存在的人')
             with self.assertRaisesRegex(ValueError,'不在线'):client.main(['阿毅','--recent'])
+            # 语音输入写错一个字：按最接近的人查
+            client.private_json(client.CACHE,{'at':time.time(),'members':{'黄佳旭':{'url':'u'},'胡赛全':{'url':'v'}}})
+            self.assertEqual(client.find('黄家旭')[0],'黄佳旭')
+            self.assertEqual(client.named({},'黄佳旭','黄家旭')['name_note'][:9],'你写的是「黄家旭」')
+            with self.assertRaises(ValueError):client.find('王家明')
 
     def test_sharing_off_is_not_reported_as_offline(self):
         # off 会停掉服务：电脑仍在团队网络里在线，但不应答，要说「关掉了共享」而不是「不在线」

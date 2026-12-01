@@ -166,12 +166,14 @@ def attachment(path, cfg, body, raw=None):
     days=body.get('days',15)
     if type(days) is not int or not 1<=days<=90:raise ValueError('days 范围1–90')
     days=min(days,int(cfg.get('days',DEFAULT_DAYS)))
-    since=(datetime.now(TZ).date()-timedelta(days=days-1)).isoformat()
+    today=datetime.now(TZ).date()
+    since=(today-timedelta(days=days-1)).isoformat()
+    until=today.isoformat()
     hidden=set(cfg.get('hidden',[]))
     like='%'+rel.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     with closing(connect_records(path)) as db:
-        sessions=[sid for (sid,) in db.execute("SELECT DISTINCT session FROM messages WHERE day>=? AND text LIKE ? ESCAPE '\\'",
-                                                 (since,like))]
+        sessions=[sid for (sid,) in db.execute("SELECT DISTINCT session FROM messages WHERE day>=? AND day<=? AND text LIKE ? ESCAPE '\\'",
+                                                 (since,until,like))]
     if not any(opaque(sid) not in hidden for sid in sessions):raise ValueError('不在共享范围内')
     base=(raw or collect_ai_chats.RAW).resolve()
     file=(base/rel[len('spaces/me/raw/'):]).resolve()

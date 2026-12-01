@@ -246,6 +246,60 @@ class TeamChatTest(unittest.TestCase):
             (raw/img[len('spaces/me/raw/'):]).unlink()
             with self.assertRaises(ValueError):server.query_records(self.records,self.cfg,{'mode':'attachment','path':img})
 
+    def test_attachment_requires_current_sharing_date(self):
+        raw,img,pdf,hid=self.add_attachments()
+        now=datetime.now(ai.TZ)
+        future=now+timedelta(days=1)
+        oldest=now-timedelta(days=self.cfg['days']-1)
+        with closing(ai.open_db(self.records)) as db, db:
+            db.execute("DELETE FROM messages WHERE id='a1'")
+            db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?,?)',
+                       ('workbuddy','s2','future',future.isoformat(),future.date().isoformat(),'user',img))
+        with patch.object(server.collect_ai_chats,'RAW',raw):
+            # Even an existing file is unavailable when only a future message references it.
+            with self.assertRaisesRegex(ValueError,'不在共享范围内'):
+                server.query_records(self.records,self.cfg,{'mode':'attachment','path':img})
+            # The inclusive lower boundary authorizes the same file independently.
+            with closing(ai.open_db(self.records)) as db, db:
+                db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?,?)',
+                           ('workbuddy','s2','boundary',oldest.isoformat(),oldest.date().isoformat(),'user',img))
+            self.assertEqual(server.query_records(self.records,self.cfg,{'mode':'attachment','path':img})['size'],7)
+            # One day older no longer authorizes it; the future reference must not rescue it.
+            older=oldest-timedelta(days=1)
+            with closing(ai.open_db(self.records)) as db, db:
+                db.execute("UPDATE messages SET at=?,day=? WHERE id='boundary'",
+                           (older.isoformat(),older.date().isoformat()))
+            with self.assertRaisesRegex(ValueError,'不在共享范围内'):
+                server.query_records(self.records,self.cfg,{'mode':'attachment','path':img})
+            # Today is included. Hiding its session revokes access to the attachment too.
+            with closing(ai.open_db(self.records)) as db, db:
+                db.execute("UPDATE messages SET at=?,day=? WHERE id='boundary'",(now.isoformat(),now.date().isoformat()))
+            self.assertEqual(server.query_records(self.records,self.cfg,{'mode':'attachment','path':img})['size'],7)
+            with self.assertRaisesRegex(ValueError,'不在共享范围内'):
+                server.query_records(self.records,dict(self.cfg,hidden=[server.opaque('s2')]),
+                                     {'mode':'attachment','path':img})
+
+    def test_fetch_files_preserves_same_name_and_existing_files(self):
+        import base64,os
+        old=os.getcwd();os.chdir(self.root)
+        try:
+            folder=Path('spaces/me/outbox/9');folder.mkdir(parents=True)
+            (folder/'report.pdf').write_bytes(b'PREEXISTING')
+            prefix='spaces/me/raw/ai/files/'+datetime.now(ai.TZ).date().isoformat()+'/'
+            paths=[prefix+'aaaaaaaaaaaa-report.pdf',prefix+'bbbbbbbbbbbb-report.pdf']
+            contents=[b'FIRST_VERSION',b'SECOND_VERSION',b'REPEATED_REQUEST']
+            with patch.object(client,'ask',side_effect=[{'data':base64.b64encode(x).decode()} for x in contents]):
+                result=client.fetch_files('测试成员',{},paths,str(folder),15)
+                repeated=client.fetch_files('测试成员',{},paths[:1],str(folder),15)
+            files=result['files']+repeated['files']
+            destinations=[Path(f['saved']) for f in files]
+            self.assertEqual(len(set(destinations)),3)
+            self.assertEqual([p.read_bytes() for p in destinations],contents)
+            self.assertEqual((folder/'report.pdf').read_bytes(),b'PREEXISTING')
+            self.assertEqual(len(list(folder.glob('*.pdf'))),4)
+            self.assertEqual([f['size'] for f in files],[len(x) for x in contents])
+        finally:os.chdir(old)
+
     def test_full_session_embeds_images_files_on_request(self):
         import os,io,contextlib,time
         raw,img,pdf,hid=self.add_attachments();old=os.getcwd();os.chdir(self.root)

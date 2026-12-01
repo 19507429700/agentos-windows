@@ -288,7 +288,16 @@ def fetch_files(name,m,paths,to,days):
             r=ask(name,m,{'mode':'attachment','path':rel,'days':days})
             data=base64.b64decode(r.get('data') or '')
             target=folder/re.sub(r'^[0-9a-f]{12}-','',rel.rsplit('/',1)[-1])
-            folder.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+            folder.mkdir(parents=True,exist_ok=True)
+            original=target;version=2
+            while True:
+                try:
+                    # Exclusive creation also protects existing files and concurrent downloads.
+                    with target.open('xb') as f:f.write(data)
+                    break
+                except FileExistsError:
+                    target=original.with_name(original.stem+' ('+str(version)+')'+original.suffix)
+                    version+=1
             out.append({'path':rel,'saved':str(target),'size':len(data)})
         except (ValueError,binascii.Error) as exc:
             out.append({'path':rel,'error':str(exc) if '「' in str(exc) else '取不到：超出共享范围、对方删了原件，或对方还是旧版'})

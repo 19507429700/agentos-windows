@@ -31,7 +31,9 @@
 
 1. 安装 [Tailscale](https://tailscale.com/download/windows) 并登录，这会建好你的团队网络。
 2. 网页管理台 → **DNS**：打开 **MagicDNS**，再在下面的 **HTTPS Certificates** 点 **Enable HTTPS**。
-3. 网页管理台 → **Users** → **Invite users**，把邀请发给成员。
+3. 网页管理台 → **Users** → **Invite users**，把邀请发给成员。邮件常收不到（填的不是对方登录账号绑定的邮箱，或进了垃圾箱），更稳的是在同一个窗口里**复制邀请链接**，用飞书或微信发给他。
+4. 对方接受后，如果网页显示 **User approval required**，你回到 **Users**，在他那一行点 **…** → **Approve**（Machines 里他的电脑会标着 `Owner needs approval`）。批准后他的电脑自动连上。
+5. 建议：**Machines** 里每台常开的电脑点 **…** → **Disable key expiry**，不然默认 180 天后要重新登录，到期就掉线。
 
 > **要不要花钱**：个人免费版一个网络最多 6 个人，只能非商业使用；超过 6 人或用于公司业务，要换付费版。以[官方价格页](https://tailscale.com/pricing)为准。
 
@@ -39,7 +41,7 @@
 
 **用途**：把自己的电脑接进团队网络。
 
-1. 安装 Tailscale，用**自己的账号**登录（不要几个人共用一个账号），接受管理员的邀请。
+1. 先打开管理员发来的邀请链接并接受，再安装 Tailscale、用**同一个账号**登录（不要几个人共用一个账号）。顺序反了（先登录、没接受邀请），Tailscale 会给你另建一个只有你自己的网络，别人看不到你：在托盘菜单里退出登录，接受邀请后重新登录，登录页让选网络时选管理员的那个。
 2. 托盘里的 Tailscale 图标 → **Preferences** → 勾上 **Run unattended**。这样开机就自动连上，不用登录、不用管理员身份打开。
 
 **看到什么算成功**：运行 `tailscale status`，列表里能看到其他人的电脑。

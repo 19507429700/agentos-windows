@@ -8,7 +8,19 @@
 #   4. 插电时不睡眠
 #   5. 在「任务计划程序」里装定时任务：飞书机器人（登录后常驻）、采集邮件、飞书、微信、讯飞录音笔，抓公众号文章，提取文字（每 10 分钟）、
 #      每日复盘（23:00）、知识库备份（03:00）。电脑关着错过了，开机后补跑。
+param([switch]$TeamCloud,[ValidateSet('Setup','Status','Local','Pause')][string]$TeamAction='Setup')
 $ErrorActionPreference = "Stop"
+if ($TeamCloud) {
+    # Existing installations only need the client. Skip dependencies, power settings and all collectors.
+    $TeamPython=Join-Path $env:USERPROFILE '.agentos\venv\Scripts\python.exe'
+    if (!(Test-Path -LiteralPath $TeamPython)) {throw '缺少 AgentOS 现有 Python 环境，请先完成本机安装。'}
+    if($TeamAction -in @('Status','Pause')){
+        & (Join-Path $PSScriptRoot 'team_tasks.ps1') -Action $TeamAction
+        if ($TeamAction -eq 'Pause') {Write-Host '成员同步任务已停用。原采集与云端资料仍保留。';exit 0}
+    }
+    & $TeamPython -I -B -X utf8 (Join-Path $PSScriptRoot 'team_cloud.py') ($TeamAction.ToLowerInvariant())
+    exit $LASTEXITCODE
+}
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $State = Join-Path $env:USERPROFILE ".agentos"
@@ -193,7 +205,9 @@ $ops = Join-Path $Repo "ops"
 
 # 飞书机器人：登录 Windows 后启动，一直开着；崩溃了 1 分钟后自动重启
 $bridgeEnv = Join-Path $State "bridge.env"
-if ((Has-Value $bridgeEnv "FEISHU_APP_ID") -and (Has-Value $bridgeEnv "FEISHU_APP_SECRET")) {
+if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AgentOS-TeamSync\bridge-cutover.json')) {
+    Say "    已切换或正在切换至云端，保留原本机接收任务的停用状态。"
+} elseif ((Has-Value $bridgeEnv "FEISHU_APP_ID") -and (Has-Value $bridgeEnv "FEISHU_APP_SECRET")) {
     $action = New-ScheduledTaskAction -Execute $Pyw -Argument ("-X utf8 `"" + (Join-Path $ops "bridge\bridge.py") + "`"") -WorkingDirectory $Repo
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
@@ -227,7 +241,7 @@ if ($teamOn) {
         Say "    ✅ AgentOS-TeamChat（团队互查服务，已启动；日志 $Logs\team-chat.log）"
     }
 } else {
-    Say "    跳过团队互查服务：还没打开共享（要用的话看 docs\team.md）"
+    Say "    已跳过旧互查。加入云端团队请运行 Team-Cloud.cmd。"
 }
 
 $mailEnv = Join-Path $State "mail.env"

@@ -1,0 +1,212 @@
+"""Sync explicitly configured AgentOS raw/kb/outbox roots; never upload .agentos."""
+import argparse
+import base64
+from collections import defaultdict
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
+import zipfile
+
+from .archive_format import CHUNK,MAX_FILE, references
+from .classification import apply_rules,normalize_private_chats
+import stat
+
+TEXT={'.md','.txt','.json','.jsonl','.csv','.tsv','.log','.html','.xml'}
+FORBIDDEN={'.env','.pem','.key','.pfx','.p12','.db','.sqlite','.sqlite3'}
+
+class SyncBusy(RuntimeError): pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def request(profile,path,body=None):
+    url=profile['url'].rstrip('/');parsed=urlsplit(url)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('','/') or not (parsed.scheme=='https' or parsed.scheme=='http' and parsed.hostname=='127.0.0.1'):
+        raise ValueError('同步地址仅接受 HTTPS 或本机 SSH 转发地址')
+    headers={'Content-Type':'application/json'}
+    if path!='/api/storage/health': headers['Authorization']='Bearer '+profile['token']
+    if profile.get('upstream_host'):
+        if parsed.scheme!='http' or parsed.hostname!='127.0.0.1' or not re.fullmatch(r'127\.0\.0\.1:[0-9]{1,5}',profile['upstream_host']):
+            raise ValueError('上游主机标头仅用于本机 SSH 转发')
+        headers['Host']=profile['upstream_host']
+    req=Request(url+path,data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None,headers=headers)
+    try:
+        with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=90) as response: return json.load(response)
+    except HTTPError as error:
+        raise RuntimeError('云端接口拒绝请求 HTTP '+str(error.code)) from None
+
+def linked_path(path):
+    # Also reject Windows junctions on Python versions earlier than 3.12.
+    try:
+        return path.is_symlink() or bool(getattr(path.lstat(),'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        return True
+
+def files_in(root, sources=None):
+    root=root.resolve()
+    if root.name.lower()=='.agentos': raise ValueError('禁止把密钥状态目录作为同步资料根目录')
+    for directory,dirs,names in os.walk(root,followlinks=False):
+        if sources is not None and Path(directory)==root:
+            dirs[:]=[name for name in dirs if name in sources]
+            names=[]
+        dirs[:]=[name for name in dirs if name not in ('.git','.index','.venv','__pycache__','.agentos') and not linked_path(Path(directory)/name)]
+        for name in names:
+            p=Path(directory)/name
+            if linked_path(p) or name.startswith('.env') or p.suffix.lower() in FORBIDDEN or name.endswith(('.tmp','.part')): continue
+            if p.is_file(): yield p
+
+def inventory(roots,cache,sources=None):
+    grouped=defaultdict(list);titles={};plain=[];linked=set()
+    for label,value in roots.items():
+        root=Path(value).resolve()
+        if label not in ('raw','kb','outbox') or not root.is_dir() or root.name!=label: raise ValueError('仅支持明确指定的 raw/kb/outbox 目录')
+        for p in files_in(root,sources):
+            rel=p.relative_to(root).as_posix(); source=rel.split('/')[0] if label=='raw' else label
+            key=None;title=p.stem;platform=source
+            if label=='raw' and p.suffix.lower()=='.md':
+                if source=='ai':
+                    match=re.fullmatch(r'(workbuddy|claude|codex|grokbot)-([0-9a-f]{16})',p.stem)
+                    if match: platform=match[1];key='conversation:'+match[1]+':'+match[2];title=match[1]+' · 会话 '+match[2][:8]
+                elif source in ('wechat','feishu'):
+                    with p.open('r',encoding='utf-8-sig',errors='strict') as f: header=f.read(2048)
+                    match=re.search(r'^- 会话:\s*([^\s（(]+)',header,re.M)
+                    if match:
+                        key='conversation:'+source+':'+match[1]
+                        title=re.sub(r'[（(]\d{4}-\d{2}-\d{2}[）)]$','',header.splitlines()[0].lstrip('# '))
+            if key:
+                grouped[(platform,key)].append((rel,p));titles[(platform,key)]=title
+            else: plain.append({'source':re.sub('[^a-zA-Z0-9_-]','_',source)[:40] or label,'external_id':label+'/'+rel,'title':p.name[:180],'kind':'note' if p.suffix.lower() in TEXT else 'file','path':p,'content':None})
+    cache.mkdir(parents=True,exist_ok=True)
+    for (platform,key),parts in grouped.items():
+        title=titles[(platform,key)]
+        digest=hashlib.sha256(key.encode()).hexdigest();archive=cache/(digest+'.zip');chunks=[]
+        # A single cloud resource per conversation, across all archived dates.
+        with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED) as z:
+            for relative,p in sorted(parts):
+                data=p.read_bytes();text=data.decode('utf-8-sig')
+                chunks.append('\n\n--- '+relative+' ---\n'+text)
+                info=zipfile.ZipInfo(relative,date_time=(2020,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+        combined=''.join(chunks)
+        linked.update(entry['reference'] for entry in references(combined) if entry.get('reference'))
+        if platform in ('codex','workbuddy','claude','grokbot'):
+            for candidate in re.findall(r'^- \d{2}:\d{2}:\d{2} 用户：(.*)$',combined,re.M):
+                candidate=candidate.strip()
+                if not candidate or candidate.startswith(('#','<','The following is','---','[图片','[截图','[文件')): continue
+                title=platform+' · '+' '.join(candidate.split())[:54];break
+        plain.append({'source':platform,'external_id':key,'title':title[:180],'kind':'chat','path':archive,'content':combined})
+    for item in plain:item['linked_asset']=item['external_id'] in linked
+    return plain
+
+def sha_file(path):
+    h=hashlib.sha256()
+    with path.open('rb') as f:
+        while block:=f.read(CHUNK): h.update(block)
+    return h.hexdigest()
+
+@contextmanager
+def device_lock(state_dir):
+    state_dir.mkdir(parents=True,exist_ok=True)
+    handle=(state_dir/'sync.lock').open('a+b')
+    if handle.tell()==0: handle.write(b'0');handle.flush()
+    handle.seek(0)
+    try:
+        if os.name=='nt':
+            import msvcrt
+            msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError:
+        handle.close();raise SyncBusy('已有同步任务在运行') from None
+    try: yield
+    finally: handle.close()
+
+def run(profile,send=request,dry_run=False):
+    with device_lock(Path(profile['state_dir']).resolve()): return run_locked(profile,send,dry_run)
+
+def run_locked(profile,send=request,dry_run=False):
+    state_dir=Path(profile['state_dir']).resolve();state_dir.mkdir(parents=True,exist_ok=True)
+    asset_support=dry_run
+    if not dry_run:
+        health=send(profile,'/api/storage/health')
+        asset_support=health.get('chat_attachments') is True
+        if health.get('mode')!='cloud' or health.get('instance')!=profile.get('expected_instance'): raise RuntimeError('云端实例与已绑定服务器不匹配，未上传资料')
+        identity=send(profile,'/api/me')
+        if identity['user']['id']!=profile['user_id']: raise RuntimeError('同步凭据不属于所配置账号，未上传资料')
+        if not send(profile,'/api/sync/status')['enabled']: return {'paused':True,'uploaded':0,'failed':0}
+    items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
+    skipped_files=sum(item['kind']!='chat' and not (asset_support and item['linked_asset']) for item in items) if not profile.get('include_files',False) else 0
+    if not profile.get('include_files',False): items=[item for item in items if item['kind']=='chat' or asset_support and item['linked_asset']]
+    report={'objects':len(items),'conversations':sum(x['kind']=='chat' for x in items),'files':sum(x['kind']!='chat' for x in items),'source_bytes':sum(x['path'].stat().st_size for x in items),'uploaded':0,'unchanged':0,'failed':0}
+    report['skipped_files']=skipped_files
+    report['chat_assets']=sum(item['linked_asset'] for item in items)
+    if dry_run:
+        for item in items:
+            try:
+                if item['path'].stat().st_size>MAX_FILE: raise ValueError('file limit')
+                text=item['content']
+                if text is None and item['path'].suffix.lower() in TEXT: text=item['path'].read_text(encoding='utf-8-sig')
+                if text is not None and len(text)>2*1024*1024: raise ValueError('text limit')
+            except (OSError,ValueError): report['failed']+=1
+        return {**report,'dry_run':True,'uploaded':0}
+    cursor=state_dir/'cursor.json';previous=json.loads(cursor.read_text(encoding='utf-8')) if cursor.exists() else {}
+    binding=profile['expected_instance']+':'+profile['user_id']
+    if previous.get('__binding')!=binding: previous={'__binding':binding}
+    for item in items:
+        try:
+            p=item['path'];total=p.stat().st_size
+            if total>MAX_FILE: raise ValueError('单文件超过100MB')
+            content=item['content']
+            if content is None: content=p.read_text(encoding='utf-8-sig') if p.suffix.lower() in TEXT else ''
+            if len(content)>2*1024*1024: raise ValueError('单个会话正文超限')
+            sha=sha_file(p)
+            payload={k:item[k] for k in ('source','external_id','title','kind')}
+            payload.update(content=content,filename=p.name[:180],blob_sha256=sha)
+            signature=hashlib.sha256(json.dumps(payload,ensure_ascii=False).encode()).hexdigest();object_key=hashlib.sha256((item['source']+'\0'+item['external_id']).encode()).hexdigest()
+            if previous.get(object_key)==signature: report['unchanged']+=1;continue
+            # Resume only from the server-confirmed position; retries do not create duplicates.
+            progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':0,'data':''})
+            with p.open('rb') as f:
+                while not progress['complete']:
+                    offset=progress['offset'];f.seek(offset);block=f.read(CHUNK)
+                    progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':offset,'data':base64.b64encode(block).decode()})
+            result=send(profile,'/api/sync/item',payload)
+            if result['status']=='inserted' and item['kind']=='chat' and item['source'] in ('wechat','feishu'):
+                record=send(profile,'/api/resources/'+result['id'])
+                if record['claim']=='pending': send(profile,'/api/classify',{'ids':[result['id']],'action':'private'})
+            previous[object_key]=signature
+            tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
+            report['uploaded']+=1
+        except (OSError,ValueError,RuntimeError): report['failed']+=1
+    report['private_chats_normalized']=normalize_private_chats(profile,send)
+    report['classification_rules']=apply_rules(profile,send)
+    if not report['failed']: send(profile,'/api/sync/complete',{'device':profile['device'],'objects':len(items)})
+    (state_dir/'last-result.json').write_text(json.dumps({**report,'at':time.time()},ensure_ascii=False,indent=2),encoding='utf-8')
+    return report
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--profile',required=True,type=Path);p.add_argument('--dry-run',action='store_true');p.add_argument('--watch',action='store_true');args=p.parse_args()
+    profile=json.loads(args.profile.read_text(encoding='utf-8-sig'))
+    while True:
+        try:
+            report=run(profile,dry_run=args.dry_run);print(json.dumps(report,ensure_ascii=False),flush=True)
+            if not args.watch: return 1 if report['failed'] else 0
+        except SyncBusy:
+            print('已有同步任务在运行，本轮跳过，约10分钟后重试。',flush=True)
+            if not args.watch: return 0
+        except (OSError,ValueError,RuntimeError):
+            print('同步未完成：请检查云端连接、账号绑定或资料格式；没有自动改动分类。',flush=True)
+            if not args.watch: return 1
+        if args.dry_run: return 0
+        # Collection may run every ten minutes; checking uploads more often avoids
+        # adding another full ten-minute wait after a collector has finished.
+        time.sleep(max(30,min(600,int(profile.get('check_interval_seconds',600)))))
+
+if __name__=='__main__': raise SystemExit(main())

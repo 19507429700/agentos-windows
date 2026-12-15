@@ -29,7 +29,7 @@
 **首次接入只需运行一行。** 在本机 Windows PowerShell 执行，默认安装在当前用户目录的 AgentOS 文件夹。自定义安装请把两处路径换成实际路径。模板远程名沿用原安装教程的 `upstream`。
 
 ```powershell
-git -C "$env:USERPROFILE\AgentOS" pull --no-rebase --no-edit upstream main; if ($LASTEXITCODE -eq 0) { & "$env:USERPROFILE\AgentOS\Team-Cloud.cmd" }
+git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no-edit upstream main; if ($LASTEXITCODE -eq 0) { & "$env:USERPROFILE\AgentOS\Team-Cloud.cmd" }
 ```
 
 `-C` 指定项目目录，`pull` 从团队模板的 main 分支下载更新，`--no-rebase --no-edit` 采用合并方式并沿用默认合并说明。只有拉取成功才运行接入程序。冲突时保留现场，不要强制覆盖个人归档。拉取代码本身不会上传资料。
@@ -38,11 +38,15 @@ git -C "$env:USERPROFILE\AgentOS" pull --no-rebase --no-edit upstream main; if (
 2. Windows 任务 `AgentOS-MemberSync` 会立即启动，并在登录后和每约 10 分钟检查变化。窗口可以关闭。程序关闭本机旧版 AgentOS 团队互查，保留采集、备份和 Tailscale 软件。网站「同步范围」能看到最近成功时间，在「我的资料」归类、排除或提交项目。
 3. **飞书可选。** 按 Y 复用本机个人机器人，首次绑定按提示输入手机飞书收到的验证码。回车跳过则继续在本机接收飞书消息，资料仍会同步。稍后再运行同一行也能切换。共用飞书应用请先由负责人协调全部接收端。
 
+首次拉取时临时使用 HTTP/1.1，不修改全局代理。若遇到 Connection was reset，可能与代理、网络中断或中间设备有关。先检查网络，失败时不要重复绑定。旧版没有 Team-Update.cmd，需先成功拉取一次。
+
 **日常更新**　在本机 Windows PowerShell 执行下面一行即可。同步程序下一轮从更新后的目录运行，保留账号、暂停状态和飞书设置。网站和云端机器人的新功能由管理员统一部署后生效。成员无需向服务器上传程序。
 
 ```powershell
-git -C "$env:USERPROFILE\AgentOS" pull --no-rebase --no-edit upstream main
+& "$env:USERPROFILE\AgentOS\Team-Update.cmd"
 ```
+
+也可双击安装目录里的 Team-Update.cmd。先从 GitHub 下载，失败后切换 HTTP/1.1，总计最多三次。只合并一次。默认不使用公共镜像。管理员若已在此仓库本地设置 agentos.mirrorUrl 和 agentos.mirrorCommit，才会在主站失败后尝试可信 HTTPS 镜像，并核对完整的 40 位发布提交号。更换镜像版本需更新校验值。
 
 **检查与恢复**　在本机 Windows PowerShell 的 AgentOS 项目目录中按需执行。
 

@@ -9,11 +9,37 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPCookieProcessor, ProxyHandler
 from .sync_client import NoRedirect, run, SyncBusy, linked_path
 
 SITE = 'https://team.bitflows.cn'
 OPTIONS = {'ai', 'wechat', 'feishu'}
+
+
+class EnrollmentError(RuntimeError):
+    pass
+
+
+def explain_http(path, error):
+    stages = {'/api/storage/health':'检查网站','/api/login':'网站登录',
+              '/api/me':'核对登录身份','/api/token':'申请同步凭据'}
+    try:
+        with error:
+            data = json.loads(error.read(2048))
+        reason = data.get('error') if isinstance(data, dict) else None
+    except (ValueError, OSError):
+        reason = None
+    hint = '请把这行错误发给管理员，不要发送密码。'
+    if path == '/api/login' and reason == '账号或密码错误':
+        hint = '账号或密码错误。请用当前网站密码，检查输入法、大小写和粘贴空格。'
+    elif error.code == 429:
+        hint = '请求过于频繁，请等一分钟再试。'
+    elif reason in ('请先登录','会话校验失败，请刷新'):
+        hint = '登录会话校验失败。请检查电脑时间和网站入口。'
+    elif reason in ('重复请求头','需要 HTTPS','来源不允许','缺少网页来源','未配置的代理来源'):
+        hint = '请求来源校验失败，请管理员检查网站入口配置。'
+    return f"{stages.get(path,'网站请求')}未完成（HTTP {error.code}）。{hint}"
 
 
 def protect(data, decrypt=False):
@@ -40,8 +66,13 @@ def enroll(uid, password, opener=None):
         data = None if body is None else json.dumps(body).encode()
         req = Request(SITE + path, data, {'Content-Type':'application/json',
                       'Origin':SITE, 'X-CSRF-Token':csrf})
-        with client.open(req, timeout=20) as response:
-            return json.load(response)
+        try:
+            with client.open(req, timeout=20) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if path == '/api/logout':
+                raise
+            raise EnrollmentError(explain_http(path,error)) from None
     h = call('/api/storage/health')
     if (h.get('service') != 'agentos-portal' or h.get('mode') != 'cloud'
             or not h.get('https_entry') or not h.get('instance')):
@@ -112,7 +143,7 @@ def cycle(home):
     profile.update(url=SITE, state_dir=str(home),include_files=False)
     result = run(profile)
     return {'account':profile['user_id'],'sources':profile['sources'],
-            **{k:result.get(k,0) for k in ('uploaded','failed','unchanged','paused')}}
+            **{k:result.get(k,0) for k in ('conversations','files','uploaded','failed','unchanged','paused')}}
 
 
 def main():
@@ -136,7 +167,7 @@ def main():
         try:
             if not setup(home,binding):
                 return
-        except ValueError as error:
+        except (ValueError, EnrollmentError) as error:
             raise SystemExit(str(error)) from None
         except OSError as error:
             raise SystemExit('未完成绑定，请检查网络、账号密码及 Windows 用户权限。HTTP '+str(getattr(error,'code','-'))) from None

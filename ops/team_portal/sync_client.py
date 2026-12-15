@@ -159,6 +159,8 @@ def run_locked(profile,send=request,dry_run=False):
     cursor=state_dir/'cursor.json';previous=json.loads(cursor.read_text(encoding='utf-8')) if cursor.exists() else {}
     binding=profile['expected_instance']+':'+profile['user_id']
     if previous.get('__binding')!=binding: previous={'__binding':binding}
+    # Make conversations available before large linked files during initial sync.
+    items.sort(key=lambda item: item['kind']!='chat')
     for item in items:
         try:
             p=item['path'];total=p.stat().st_size

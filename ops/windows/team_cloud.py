@@ -2,14 +2,15 @@
 import getpass
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ops'))
-from team_portal.member_sync import SITE, OPTIONS, enroll, protect, validate, main as sync_main
-from team_portal.sync_client import request, linked_path
+from team_portal.member_sync import SITE, OPTIONS, EnrollmentError, enroll, protect, validate, main as sync_main
+from team_portal.sync_client import request, linked_path, files_in
 
 
 class SetupError(Exception):
@@ -204,11 +205,21 @@ if __name__=='__main__':
     if sys.argv[1:]==['once']:
         sync_main()
     elif sys.argv[1:]==['status']:
+        home=Path(os.environ['LOCALAPPDATA'])/'AgentOS-TeamSync'
+        print('当前 Windows 用户的同步绑定文件：', '存在' if (home/'binding.dat').is_file() else '未找到')
         sync_main()
+        raw=ROOT/'spaces/me/raw'
+        try:
+            validate(raw, OPTIONS)
+            sessions={p.stem for p in files_in(raw,{'ai'}) if p.suffix.lower()=='.md'
+                      and re.fullmatch(r'(workbuddy|claude|codex|grokbot)-[0-9a-f]{16}',p.stem)}
+            print('当前目录能识别的本机 AI 会话数：',len(sessions))
+        except (ValueError,OSError):
+            print('未能统计，请检查当前安装目录的归档。')
     else:
         try:
             wizard()
-        except SetupError as e:
+        except (SetupError, EnrollmentError) as e:
             raise SystemExit(str(e))
         except (EOFError,KeyboardInterrupt):
             raise SystemExit('已结束交互。已经启用的同步保持不变。')

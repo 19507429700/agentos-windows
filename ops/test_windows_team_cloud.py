@@ -6,6 +6,9 @@ import tempfile
 from unittest import TestCase, mock
 sys.path.insert(0,str(Path(__file__).parent/'windows'))
 import team_cloud as t
+from io import BytesIO
+from urllib.error import HTTPError
+from team_portal.member_sync import explain_http
 from team_portal.sync_client import run
 
 
@@ -115,6 +118,12 @@ class Transfer(TestCase):
             with mock.patch.object(t,'request',lambda p,path:{'instance':'wrong'}):
                 with self.assertRaises(t.SetupError):t.bind(self.root,home,self.fail,self.fail)
 
+    def test_403_messages_distinguish_login_and_session(self):
+        def err(reason):
+            return HTTPError('https://example.org',403,'',{},BytesIO(json.dumps({'error':reason}).encode()))
+        self.assertIn('账号或密码错误',explain_http('/api/login',err('账号或密码错误')))
+        self.assertIn('申请同步凭据',explain_http('/api/token',err('会话校验失败，请刷新')))
+        self.assertNotIn('sensitive',explain_http('/api/login',err('sensitive')))
     def test_only_changed_dialogs_and_referenced_assets(self):
         raw=self.root/'spaces/me/raw'
         for folder in ('ai','wechat/2026-01-01','wechat/images/2026-01-01','feishu/2026-01-01','mail'):
@@ -143,6 +152,7 @@ class Transfer(TestCase):
             if path in ('/api/rules','/api/resources','/api/sync/complete'):return []
             self.fail(path)
         self.assertEqual(run(profile,send)['uploaded'],4)
+        self.assertTrue(all(x.startswith('conversation:') for x in uploaded[:3]))
         self.assertIn('raw/wechat/images/2026-01-01/demo.jpg',uploaded)
         self.assertEqual(run(profile,send)['unchanged'],4)
         chat.write_text('hello again',encoding='utf8')

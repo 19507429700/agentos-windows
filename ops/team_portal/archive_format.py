@@ -19,8 +19,22 @@ def safe_reference(value):
 
 def references(content):
     """Parse only exact collector message/continuation formats, not prose paths."""
-    day='';message=None;entries=[]
+    day='';message=None;entries=[];ai=False
     for lineno,line in enumerate(content.splitlines(),1):
+        if line.startswith('--- ') and line.endswith(' ---'):
+            section=re.fullmatch(r'--- ai/(\d{4}-\d\d-\d\d)/(?:workbuddy|codex|claude|grokbot)-[a-f0-9]{16}\.md ---',line)
+            ai=bool(section)
+            if ai:day=section[1];message=None;continue
+        if ai:
+            match=re.fullmatch(r'- (\d\d:\d\d:\d\d) 用户：(.+)',line)
+            if not match:continue
+            for marker in re.finditer(r'\[(截图|文件 [^\]\n]{1,180})\] 可看：spaces/me/(raw/ai/(images|files)/([0-9-]{10})/([a-f0-9]{12}(?:-[^\s/\\:]{1,60})?\.[a-zA-Z0-9]{2,5}))(?=$|[\s，。；、,;:：)）])',match[2]):
+                tag,ref,folder,dt,name=marker.groups()
+                img=folder=='images'
+                allowed=('png','jpg','jpeg','bmp','gif','webp') if img else ('pdf','doc','docx','ppt','pptx','xls','xlsx','txt','md','csv')
+                if dt!=day or img!=(tag=='截图') or name.split('.')[-1] not in allowed:continue
+                entries.append(dict(day=day,time=match[1],sender='用户',line=lineno,message=line[:300],kind='image' if img else 'file',reference=ref,name=name))
+            continue
         date=re.fullmatch(r'--- (?:wechat|feishu)/(\d{4}-\d{2}-\d{2})/[^\n]+ ---',line)
         if date:day=date[1];message=None;continue
         m=re.match(r'^- (\d{2}:\d{2}(?::\d{2})?) ([^：\n]{1,100})：(.*)$',line)

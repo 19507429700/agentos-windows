@@ -101,7 +101,12 @@ def inventory(roots,cache,sources=None):
                 if not candidate or candidate.startswith(('#','<','The following is','---','[图片','[截图','[文件')): continue
                 title=platform+' · '+' '.join(candidate.split())[:54];break
         plain.append({'source':platform,'external_id':key,'title':title[:180],'kind':'chat','path':archive,'content':combined})
-    for item in plain:item['linked_asset']=item['external_id'] in linked
+    for item in plain:
+        ref=item['external_id']
+        item['linked_asset']=ref in linked
+        if item['linked_asset'] and ref.startswith('raw/ai/'):
+            asset=item['path']
+            item['linked_asset']=asset.stat().st_size<=20*1024*1024 and sha_file(asset).startswith(asset.name[:12])
     return plain
 
 def sha_file(path):

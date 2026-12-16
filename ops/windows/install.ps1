@@ -229,7 +229,9 @@ $teamOn = $false
 if (Test-Path $teamCfg) {
     try { $teamOn = [bool]((Get-Content $teamCfg -Raw -Encoding UTF8 | ConvertFrom-Json).enabled) } catch { $teamOn = $false }
 }
-if ($teamOn) {
+if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AgentOS-TeamSync\binding.dat')) {
+    Say "    已绑定团队云端，跳过旧版互查。"
+} elseif ($teamOn) {
     $action = New-ScheduledTaskAction -Execute $Pyw -Argument ("-X utf8 `"" + (Join-Path $Repo "ops\team_chat_server.py") + "`" serve") -WorkingDirectory $Repo
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `

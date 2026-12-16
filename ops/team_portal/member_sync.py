@@ -141,7 +141,28 @@ def cycle(home):
     profile = json.loads(protect((home/'binding.dat').read_bytes(),True))
     validate(Path(profile['roots']['raw']),profile['sources'])
     profile.update(url=SITE, state_dir=str(home),include_files=False)
-    result = run(profile)
+    from .device_status import report
+    from .sync_client import request
+    checked=False
+    def send(p,path,body=None):
+        nonlocal checked
+        response=request(p,path,body)
+        if path=='/api/sync/status':
+            # run_locked has verified both instance and member before this call.
+            checked=True
+            if response.get('enabled'):
+                report(p,'running')
+        return response
+    try:
+        result = run(profile,send=send)
+    except SyncBusy:
+        raise
+    except (ValueError,OSError,RuntimeError,KeyError):
+        if checked:report(profile,'failed',1)
+        raise
+    if checked:
+        failures=result.get('failed',0)
+        report(profile,'paused' if result.get('paused') else 'failed' if failures else 'ok',failures)
     return {'account':profile['user_id'],'sources':profile['sources'],
             **{k:result.get(k,0) for k in ('conversations','files','uploaded','failed','unchanged','paused')}}
 

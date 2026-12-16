@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory)][ValidateSet('Install','RetireSharing','StopBridge','RestoreBridge','Status','Pause')][string]$Action)
+﻿param([Parameter(Mandatory)][ValidateSet('Install','RetireSharing','StopBridge','RestoreBridge','Status','Pause','Snapshot')][string]$Action)
 $ErrorActionPreference='Stop'
 $repoPath=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $state=Join-Path $env:LOCALAPPDATA 'AgentOS-TeamSync'
@@ -32,6 +32,26 @@ function Stop-OwnAgentTask($Task) {
         Start-Sleep -Milliseconds 500
     }
     throw "未确认 $name 停止。"
+}
+if ($Action -eq 'Snapshot'){
+    function Get-ReportedState([string]$Name,[string]$Script) {
+        try {
+            $job=Get-OwnAgentTask $Name $Script
+            if (!$job) {return 'absent'}
+            if ($job.State -eq 'Disabled') {return 'disabled'}
+            if ($job.State -in @('Ready','Running','Queued')) {return 'enabled'}
+        } catch {}
+        return 'unknown'
+    }
+    $sharing=Get-ReportedState 'AgentOS-TeamChat' (Join-Path $repoPath 'ops\team_chat_server.py')
+    $cfg=Join-Path $env:USERPROFILE '.agentos\team-sharing.json'
+    try {
+        if ((Test-Path -LiteralPath $cfg) -and (Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json).enabled) {$sharing='enabled'}
+    } catch {$sharing='unknown'}
+    $syncState=Get-ReportedState $taskName $entry
+    $bridgeState=Get-ReportedState 'AgentOS-Bridge' (Join-Path $repoPath 'ops\bridge\bridge.py')
+    [ordered]@{scheduler=$syncState;sharing=$sharing;bridge=$bridgeState} | ConvertTo-Json -Compress
+    return
 }
 if($Action -eq 'Install'){
     if(!(Test-Path -LiteralPath $python) -or !(Test-Path -LiteralPath (Join-Path $state 'binding.dat'))){throw '缺少本机 Python 或成员绑定。'}

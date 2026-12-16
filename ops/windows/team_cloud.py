@@ -176,16 +176,25 @@ def wizard():
     if (state/'cloud-upload-20261203/private/cloud-sync-profile.json').exists():
         raise SetupError('已有原管理员同步程序，无需安装成员任务。')
     back=sys.argv[1:]==['local']
+    print('管理员可见资料分类数量、最近同步时间、同步任务、旧互查及本机飞书任务状态。状态上报不含聊天内容或文件名。')
     p=bind(ROOT,home,existing_only=back)
     if not p:
         return
+    from team_portal.device_status import report
+    try:
+        return finish_setup(p,home,state,back)
+    finally:
+        if not report(p):
+            print('设备状态暂未上报，将在下次同步时重试。')
+
+def finish_setup(p,home,state,back):
     def api(path,body=None):
         return request(p,path,body)
     if back:
         return restore(home,state,api,tasks)
     tasks('Install')
-    print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')
     retire_sharing(state,tasks)
+    print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')
     print('已关闭旧 AgentOS 团队互查，保留采集任务和 Tailscale 软件。')
     if (home/'bridge-cutover.json').exists():
         agent=api('/api/feishu/agent')
@@ -199,6 +208,8 @@ def wizard():
     print('启用任务通知和个人模型云端单聊，可产生费用。验证后停用本机 AgentOS-Bridge。')
     if input('迁移请输入 Y，只同步请直接回车：').strip().upper()=='Y':
         migrate(state,api,tasks)
+    else:
+        print('本次仅启用资料同步，未迁移飞书机器人。')
 
 
 if __name__=='__main__':

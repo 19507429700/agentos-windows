@@ -133,6 +133,33 @@ def device_lock(state_dir):
     try: yield
     finally: handle.close()
 
+
+def feishu_document(item):
+    """Allow only collector-format Feishu snapshots, not arbitrary files."""
+    if item['source']!='feishu' or item['kind']!='note':return False
+    ref=item['external_id']
+    if ref=='raw/feishu/日程/最近日程.md':return True
+    if not re.fullmatch(r'raw/feishu/\d{4}-\d\d-\d\d/(?:文档|表格|多维表格|妙记)-[^/\\]+\.md',ref):return False
+    try:
+        with item['path'].open(encoding='utf-8-sig') as f:head=f.read(1800)
+    except (UnicodeError,OSError):return False
+    return bool(re.match(r'# [^\n]+\n\n- (?:飞书(?:文档|电子表格|多维表格)：[a-zA-Z0-9]{20,64}（版本 |文字记录，)',head))
+
+def configure_documents(profile):
+    if 'feishu' not in profile.get('sources',[]):return
+    state=Path(profile['state_dir'])
+    flag=state/'feishu-docs.enabled'
+    current='已开启' if include_documents(profile,state) else '未开启'
+    choice=input('同步本人有权上传的飞书文档、表格、妙记和日程到私人小窝（含历史及后续归档）。当前'+current+'，Y 开启，N 停止新增，回车保持：').strip().upper()
+    if choice=='Y':
+        state.mkdir(parents=True,exist_ok=True)
+        flag.write_text(profile['user_id'],encoding='utf8')
+    elif choice=='N' and flag.exists():flag.unlink()
+
+def include_documents(profile,state_dir):
+    flag=state_dir/'feishu-docs.enabled'
+    return profile.get('feishu_documents') is True or (flag.is_file() and flag.read_text('utf8').strip()==str(profile.get('user_id','')) and bool(profile.get('user_id')))
+
 def run(profile,send=request,dry_run=False):
     with device_lock(Path(profile['state_dir']).resolve()): return run_locked(profile,send,dry_run)
 
@@ -147,8 +174,11 @@ def run_locked(profile,send=request,dry_run=False):
         if identity['user']['id']!=profile['user_id']: raise RuntimeError('同步凭据不属于所配置账号，未上传资料')
         if not send(profile,'/api/sync/status')['enabled']: return {'paused':True,'uploaded':0,'failed':0}
     items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
-    skipped_files=sum(item['kind']!='chat' and not (asset_support and item['linked_asset']) for item in items) if not profile.get('include_files',False) else 0
-    if not profile.get('include_files',False): items=[item for item in items if item['kind']=='chat' or asset_support and item['linked_asset']]
+    total_items=len(items)
+    documents=include_documents(profile,state_dir)
+    if not profile.get('include_files',False):
+        items=[item for item in items if item['kind']=='chat' or (asset_support and item['linked_asset']) or (documents and feishu_document(item))]
+    skipped_files=total_items-len(items)
     report={'objects':len(items),'conversations':sum(x['kind']=='chat' for x in items),'files':sum(x['kind']!='chat' for x in items),'source_bytes':sum(x['path'].stat().st_size for x in items),'uploaded':0,'unchanged':0,'failed':0}
     report['skipped_files']=skipped_files
     report['chat_assets']=sum(item['linked_asset'] for item in items)

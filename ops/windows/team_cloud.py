@@ -192,6 +192,8 @@ def finish_setup(p,home,state,back):
         return request(p,path,body)
     if back:
         return restore(home,state,api,tasks)
+    from team_portal.sync_client import configure_documents
+    configure_documents(p)
     tasks('Install')
     retire_sharing(state,tasks)
     print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')

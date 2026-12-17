@@ -363,6 +363,22 @@ def _out_stem(raw_dir: Path, day: str, prefix: str, title: str, token: str, now:
     return f"{base}-{int(now * 1000)}"
 
 
+def _same_sheet_snapshot(raw_dir, saved, token, title, body):
+    """Compare the last actual sheet, ignoring date-only revision metadata."""
+    if not saved:
+        return False
+    try:
+        path = (raw_dir / saved).resolve()
+        if not path.is_relative_to((raw_dir / "feishu").resolve()) or path.suffix != ".md":
+            return False
+        previous = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError, ValueError):
+        return False
+    header, sep, text = previous.partition("\n\n---\n\n")
+    return bool(sep and header.startswith(f"# {title}\n\n- 飞书电子表格：{token}（版本 ")
+                and text == body.replace("\r\n", "\n") + "\n")
+
+
 def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: dict, raw_dir: Path,
               now: float, http, fetch) -> int | None:
     """读一份云文档并存下来，返回下载的图片数；没改过返回 None。读不了抛 FeishuError。"""
@@ -377,12 +393,17 @@ def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: di
     d.pop("error", None)
     if title:
         d["title"] = title
-    if rev is not None and str(rev) == str(d.get("rev")) and d.get("fmt") == DOC_FMT:
+    saved = d.get("saved")
+    if (rev is not None and str(rev) == str(d.get("rev")) and d.get("fmt") == DOC_FMT
+            and (kind != "sheet" or (saved and (raw_dir / saved).is_file()))):
         return None  # 没改过
     day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
     if kind == "sheet":
         title, body = fd.read_sheet(obj_token, http)
         d["title"] = title
+        if _same_sheet_snapshot(raw_dir, saved, token, title, body):
+            d.update(rev=rev, fmt=DOC_FMT)
+            return None
     stem = _out_stem(raw_dir, day, KIND_PREFIX[kind], title or "未命名", token, now)
     saver = ImageSaver(raw_dir / "feishu" / day / f"{stem}-图片", raw_dir, http, fetch)
     if kind == "docx":
@@ -395,6 +416,8 @@ def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: di
     path = raw_dir / "feishu" / day / f"{stem}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     pics = f"；图片 {saver.saved} 张，在同名「-图片」文件夹里" if saver.saved else ""
+    if obj_token != token:
+        pics += "；知识库"
     path.write_text(f"# {title}\n\n- 飞书{KIND_NAME[kind]}：{token}（版本 {rev}，"
                     f"{datetime.fromtimestamp(now):%Y-%m-%d %H:%M} 读取{pics}）\n\n---\n\n{body}\n", "utf-8")
     d.update(rev=rev, fmt=DOC_FMT, saved=path.relative_to(raw_dir).as_posix(), img_failed=saver.failed)

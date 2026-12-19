@@ -55,7 +55,7 @@ def save_state(st: dict) -> None:
     path = state_path()
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(st, f, ensure_ascii=False, indent=1)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
@@ -188,49 +188,266 @@ def discover_p2p(st: dict, initial_days: int, http=fu.http_json, now: float | No
             meta = item.get("meta_data") or {}
             if meta.get("chat_id"):
                 st["p2p"].setdefault(meta["chat_id"], "")
+                if meta["chat_id"] not in st.setdefault("active_p2p",[]):st["active_p2p"].append(meta["chat_id"])
         if not data.get("has_more") or not data.get("page_token"):
             break
         params["page_token"] = data["page_token"]
     st["p2p_search_since"] = datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
 
 
-def main(argv: list[str] | None = None) -> int:
+class CollectionPaused(Exception):
+    """Stop the whole collector, including nested readers that catch FeishuError."""
+
+
+def quota_month():
+    from datetime import timezone
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m")
+
+
+def usage_path():
+    return fu.STATE_DIR / "feishu_collect_usage.json"
+
+
+def load_usage():
+    try:
+        usage = json.loads(usage_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        usage = {}
+    if usage.get("month") != quota_month():
+        return {"month": quota_month(), "calls": 0, "by_kind": {}}
+    return usage
+
+
+def save_usage(usage):
+    path = usage_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".usage-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(usage, out)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+class Meter:
+    def __init__(self, usage):
+        self.usage = usage
+        self.kind = "chats"
+
+    def request(self, fn, *args, **kwargs):
+        if getattr(self,"left",1)<=0:raise BudgetWait()
+        if hasattr(self,"left"):self.left-=1
+        counts = self.usage.setdefault("by_kind", {})
+        counts[self.kind] = counts.get(self.kind, 0) + 1
+        self.usage["calls"] = self.usage.get("calls", 0) + 1
+        try:
+            result = fn(*args, **kwargs)
+        except fu.FeishuError as exc:
+            if str(exc).split(" ", 1)[0] != "99991403":
+                raise
+            raise CollectionPaused() from None
+        if isinstance(result, dict) and str(result.get("code")) == "99991403":
+            raise CollectionPaused()
+        return result
+
+    def http(self, *args, **kwargs):
+        return self.request(fu.http_json, *args, **kwargs)
+
+    def image(self, *args, **kwargs):
+        return self.request(fu.http_bytes, *args, **kwargs)
+
+    def text(self, *args, **kwargs):
+        return self.request(fu.http_text, *args, **kwargs)
+
+
+
+class BudgetWait(Exception):
+    """Checkpoint and yield. Never acknowledge an unfinished page."""
+
+
+def portal_budget(usage, poll):
+    from urllib.request import Request, HTTPRedirectHandler, ProxyHandler, build_opener
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+
+    profile = {}
+    if fu.STATE_DIR.resolve() != (Path.home()/".agentos").resolve():
+        return {}
+    local = fu.STATE_DIR / "cloud-upload-20261203/private/cloud-sync-profile.json"
+    if local.exists():
+        profile = json.loads(local.read_text("utf-8-sig"))
+    elif sys.platform=="win32":
+        binding=Path(os.environ["LOCALAPPDATA"])/"AgentOS-TeamSync/binding.dat"
+        if not binding.exists():return {}
+        from team_portal.member_sync import protect
+        profile=json.loads(protect(binding.read_bytes(),True))
+        profile["url"]="https://team.bitflows.cn"
+    elif sys.platform=="darwin":
+        config=fu.STATE_DIR/"team-cloud/device.json"
+        if not config.exists():return {}
+        from team_portal.mac import keychain
+        profile=json.loads(config.read_text("utf8"))
+        profile.update(token=keychain(profile["device"]),url="https://team.bitflows.cn")
+    if not profile:return {}
+    url=profile["url"].rstrip("/")
+    loop=bool(re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}",url))
+    if not loop and url!="https://team.bitflows.cn":raise BudgetWait()
+    headers={"Authorization":"Bearer "+profile["token"],"Content-Type":"application/json"}
+    if loop and profile.get("upstream_host"):
+        if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}",profile["upstream_host"]):raise BudgetWait()
+        headers["Host"]=profile["upstream_host"]
+    app_id=fu.app_credentials()[0]
+    payload=dict(app_id=app_id,poll=poll,want=96 if usage.get("yielded") else 48)
+    req=Request(url+"/api/sync/feishu-budget",json.dumps(payload).encode(),headers)
+    with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=8) as response:
+        data=json.loads(response.read(8192))
+    if not data.get("bound"):return {}
+    if data.get("month")!=quota_month():raise BudgetWait()
+    return data
+
+
+def schedule(usage,now,retry):
+    # Idle rounds only poll AgentOS for coalesced events, never the Feishu API.
+    elapsed=now-usage.get("last_ok",0)
+    idle=not retry and 0<=elapsed<min(10800,1800*2**min(3,usage.get("idle_rounds",0)))
+    try:
+        grant=portal_budget(usage,idle)
+        if grant.get("blocked"):raise CollectionPaused()
+        if not grant and usage.get("coordinated"):raise BudgetWait()
+        dirty={k:v for k,v in grant.get("events",{}).items() if v>usage.get("seen",{}).get(k,0)}
+        if idle:
+            if not dirty:return None
+            grant=portal_budget(usage,False)
+            if not grant:raise BudgetWait()
+            if grant.get("blocked"):raise CollectionPaused()
+        if grant:usage["coordinated"]=True
+    except (BudgetWait,CollectionPaused):raise
+    except Exception:
+        log.warning("暂时无法向 AgentOS 申请采集预算，本轮不访问飞书。")
+        raise BudgetWait() from None
+    # Standalone installations have a separate ceiling, not an enterprise counter.
+    allowance=min(int(grant.get("allow",96)),18000-usage.get("calls",0))
+    if allowance<=0:raise BudgetWait()
+    return allowance,dirty
+
+
+def main(argv=None):
+    lock=fu.STATE_DIR/"feishu-collector.lock"
+    lock.parent.mkdir(parents=True,exist_ok=True)
+    with lock.open("a+b") as f:
+        try:
+            if os.name=="nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            log.warning("已有采集进程在运行，未重复执行。")
+            return 1
+        return locked_main(argv)
+
+
+def locked_main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    raw_dir = Path(os.environ.get("AGENTOS_RAW", "") or Path(__file__).resolve().parent.parent / "spaces" / "me" / "raw")
-    initial_days = int(os.environ.get("FEISHU_INITIAL_DAYS", "30"))
+    args = sys.argv[1:] if argv is None else argv
+    usage = load_usage()
+    if usage.get("blocked") and args != ["--retry-quota"]:
+        log.warning("99991403 飞书本月额度已耗尽，已暂停后台采集，本轮请求 0 次。下月自动恢复。")
+        return 1  # keep the existing failure latch; do not announce a false recovery
+    before = usage.get("calls", 0)
     st = load_state()
     try:
-        me = fu.api_get("/authen/v1/user_info")
-        groups = list(fu.paginate("/im/v1/chats", {"page_size": 100}))
+        now=time.time()
+        grant=schedule(usage,now,args==["--retry-quota"])
+        if not grant:
+            log.info("暂无新事件，尚未到补查时间。本轮飞书请求 0 次。")
+            return 0
+        meter=Meter(usage)
+        meter.left,dirty=grant
+        meter.events=dirty
+        meter.active=False
+        if "docs" in dirty:
+            st["my_docs_at"]=0
+            for doc in st.get("docs",{}).values():doc.pop("checked",None)
+        result = collect_round(st, meter)
+        if result==0:
+            usage.update(last_ok=now,idle_rounds=0 if dirty or meter.active else min(3,usage.get("idle_rounds",0)+1),yielded=False)
+            usage.setdefault("seen",{}).update(dirty)
+        if result == 0:
+            usage.pop("blocked", None)
+        return result
+    except BudgetWait:
+        usage.update(yielded=True,last_ok=0)
+        log.warning("本轮预算不足或预算服务不可用。保留采集进度，等待下次调度。")
+        return 1
+    except CollectionPaused:
+        usage["blocked"] = True
+        save_usage(usage)
+        log.error("99991403 飞书月额度耗尽。后台采集已暂停，下月自动恢复。已归档资料保留。")
+        return 1
+    finally:
+        save_usage(usage)
+        log.info("飞书采集请求 %d 次，本机本月已记录 %d 次（非企业额度）",
+                 usage.get("calls", 0) - before, usage.get("calls", 0))
+
+
+def collect_round(st, meter):
+    http = meter.http
+    raw_dir = Path(os.environ.get("AGENTOS_RAW", "") or Path(__file__).resolve().parent.parent / "spaces" / "me" / "raw")
+    initial_days = int(os.environ.get("FEISHU_INITIAL_DAYS", "30"))
+    try:
+        me = fu.api_get("/authen/v1/user_info", None, http)
+        groups = list(fu.paginate("/im/v1/chats", {"page_size": 100}, http))
     except fu.FeishuError as e:
-        log.error("飞书接口不可用：%s", e)
+        log.error("飞书接口不可用，请检查网络或授权")
         return 1
     failed = False
     try:
-        discover_p2p(st, initial_days)
+        discover_p2p(st, initial_days, http)
     except fu.FeishuError as e:
-        log.info("私聊跳过（需开通「获取消息搜索结果」并重新授权）：%s", e)
+        log.info("私聊发现失败，请检查权限或网络")
     targets = [(g["chat_id"], g.get("name") or "未命名群", "群聊") for g in groups]
     targets += [(cid, name, "私聊") for cid, name in st["p2p"].items()]
+    targets.sort(key=lambda item:st["chats"].get(item[0],{}).get("polled",0))
     for chat_id, title, kind in targets:
+        prior = st["chats"].get(chat_id, {})
+        delay=3600 if prior.get("idle",0)>=3 else 0
+        if "chats" in getattr(meter,"events",{}) or chat_id in st.get("active_p2p",[]):delay=0
+        if 0 <= time.time() - prior.get("polled", 0) < delay:
+            continue
         try:
-            n = collect_chat(chat_id, title, kind, st, raw_dir, initial_days, my_id=me.get("open_id", ""))
-            log.info("%s「%s」：新存 %d 条", kind, title or st["p2p"].get(chat_id) or "私聊", n)
+            n = collect_chat(chat_id, title, kind, st, raw_dir, initial_days, http=http, my_id=me.get("open_id", ""))
+            if n:meter.active=True
+            row = st["chats"][chat_id]
+            row.update(polled=time.time(), idle=0 if n else min(3, row.get("idle", 0) + 1))
+            log.info("%s：新存 %d 条", kind, n)
         except fu.FeishuError as e:
             failed = True
-            log.error("%s「%s」采集失败：%s", kind, title, e)
+            log.error("%s采集失败，详见本机接口状态", kind)
         finally:
             save_state(st)
-    for name, step in (("文档", lambda: collect_docs(st, raw_dir)), ("妙记", lambda: collect_minutes(st, raw_dir)),
-                       ("日程", lambda: collect_calendar(raw_dir))):
+    for name, step in (("文档", lambda: collect_docs(st, raw_dir, http=http, fetch=meter.image)), ("妙记", lambda: collect_minutes(st, raw_dir, http=http, fetch=meter.text)),
+                       ("日程", lambda: collect_calendar(raw_dir, http=http))):
         try:
+            meter.kind = {"文档": "docs", "妙记": "minutes", "日程": "calendar"}[name]
+            if name == "日程" and st.get("calendar_checked") and 0 <= time.time() - st.get("calendar_checked", 0) < 3600:
+                continue
             n = step()
+            if name == "日程":
+                st["calendar_checked"] = time.time()
             log.info("%s：%s", name, n)
         except fu.FeishuError as e:
             failed = True
-            log.error("%s采集失败：%s", name, e)
+            log.error("%s采集失败，请检查权限或网络", name)
         finally:
             save_state(st)
+    if not failed:
+        st.pop("active_p2p",None)
+        save_state(st)
     return 1 if failed else 0
 
 
@@ -238,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
 
 DOC_LINK_RE = re.compile(r"https?://[\w.-]*(?:feishu\.cn|larksuite\.com)/(wiki|docx|sheets|base)/([A-Za-z0-9]{20,})")
 LINK_KIND = {"wiki": "wiki", "docx": "docx", "sheets": "sheet", "base": "bitable"}
-DOC_RECHECK_SEC = 600        # 已存过的每 10 分钟看一次有没有新版本（每份调一次接口）
+DOC_RECHECK_SEC = 3600  # 每小时批量比较元数据，未变化的每日核对一次版本
 DOC_FAIL_RETRY_SEC = 86400   # 读不了的（没权限、类型不支持）一天后再试
 
 
@@ -248,9 +465,9 @@ def why_unreadable(err: str) -> str:
                         (("1770002", "1770003", "90215", "404", "not found", "131005"), "文档已删除或链接失效"),
                         (("91402", "1310214", "1069902"), "没有权限：文档是别人的、没分享给你")):
         if any(c in err.lower() for c in codes):
-            return f"{text}；{err[:80]}"
-    return err[:120]
-DOC_LIST_EVERY_SEC = 600     # 每 10 分钟列一次我的云盘和文档库（和聊天采集一样快）
+            return text
+    return "读取失败"
+DOC_LIST_EVERY_SEC = 7200  # 两小时发现新文档；聊天里的新链接仍可提前发现
 DOC_TIME_BUDGET_SEC = 240    # 每轮最多花 4 分钟读文档，剩下的下一轮接着读（整个采集任务 8 分钟超时）
 DOC_FMT = 2                  # 存法的版本：2 = 按块读、表格保留、图片下载。旧版存的会按新存法重读一次
 SAVED_PREFIXES = ("文档-", "妙记-", "表格-", "多维表格-")
@@ -295,7 +512,7 @@ def refresh_my_docs(st: dict, http=fu.http_json, now: float | None = None) -> st
             for it in lister(http):
                 new[it["token"]] = {k: it.get(k, "") for k in ("kind", "title", "obj_type", "obj_token", "where")}
         except fu.FeishuError as e:
-            errs.append(f"{where}：{e}")
+            errs.append(f"{where}：请检查权限或网络")
             new.update({t: v for t, v in old.items() if v.get("where") == where})  # 这次没列成，沿用上次的
     st["my_docs"], st["my_docs_at"] = new, now
     return "；".join(errs)
@@ -424,6 +641,52 @@ def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: di
     return saver.saved
 
 
+def _metadata(due, docs, http):
+    """Use token/type pairs, never response order. Missing data falls back to a revision check."""
+    refs = {}
+    for token, it in due:
+        d = docs.get(token, {})
+        kind = it.get("kind")
+        obj = token
+        if kind == "wiki":
+            kind = it.get("obj_type") or d.get("resolved_kind")
+            obj = it.get("obj_token") or d.get("resolved_token")
+        if obj and kind in KIND_PREFIX:
+            refs.setdefault((obj, kind), []).append(token)
+    result = {}
+    pairs = list(refs)
+    if len(pairs) < 5:
+        return result
+    for offset in range(0, len(pairs), 50):
+        chunk = pairs[offset:offset + 50]
+        body = {"request_docs": [{"doc_token": t, "doc_type": k} for t, k in chunk]}
+        try:
+            rows = fu.api_post("/drive/v1/metas/batch_query", None, body, http).get("metas") or []
+        except fu.FeishuError:
+            break  # no new permission is required for the original per-file path
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = (row.get("doc_token"), row.get("doc_type"))
+            stamp = str(row.get("latest_modify_time") or "")
+            if key not in chunk or not stamp.isdigit() or int(stamp) <= 0:
+                continue
+            for token in refs[key]:
+                result[token] = [*key, stamp, row.get("title") or ""]
+    return result
+
+
+def _due_documents(targets, docs, now):
+    for token, it in targets.items():
+        d = docs.get(token, {})
+        if d.get("fmt") == DOC_FMT:
+            wait = DOC_FAIL_RETRY_SEC if d.get("error") else DOC_RECHECK_SEC
+            if (d.get("checked") and 0 <= now - d["checked"] < wait
+                    and not str(d.get("error", "")).startswith("99991403")):
+                continue
+        yield token, it
+
+
 def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None = None, fetch=None,
                  budget_sec: float = DOC_TIME_BUDGET_SEC) -> str:
     """把云文档存成 raw/feishu/<日期>/文档-|表格-|多维表格-<标题>-<ID后6位>.md，图片存在同名「-图片」文件夹。
@@ -446,16 +709,29 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
     for tok, k in (st.get("doc_embedded") or {}).items():
         targets.setdefault(tok, {"kind": k})
     saved = skipped = images = later = 0
-    for token, it in targets.items():
+    due = sorted(_due_documents(targets, docs, now),
+                 key=lambda pair: docs.get(pair[0], {}).get("checked", 0))
+    metadata = _metadata(due, docs, http) if due and time.monotonic() - started <= budget_sec else {}
+    examined = 0
+    for token, it in due:
         d = docs.setdefault(token, {})
-        if d.get("fmt") == DOC_FMT:
-            wait = DOC_FAIL_RETRY_SEC if d.get("error") else DOC_RECHECK_SEC
-            if now - d.get("checked", 0) < wait:
-                continue
-        if time.monotonic() - started > budget_sec:
+        fingerprint = metadata.get(token)
+        saved_path = d.get("saved")
+        valid = (d.get("fmt") == DOC_FMT and not d.get("error") and saved_path
+                 and (raw_dir / saved_path).is_file())
+        if (valid and fingerprint and fingerprint == d.get("fingerprint")
+                and 0 <= now - d.get("verified_at", 0) < 86400):
+            d["checked"] = now
+            continue
+        if (not fingerprint and valid and len(targets) >= 5
+                and 0 <= now - d.get("verified_at", 0) < 21600):
+            d["checked"] = now
+            continue
+        if time.monotonic() - started > budget_sec or examined >= 25:
             later += 1
             continue
-        d["checked"] = now
+        examined += 1
+        before = dict(d)
         kind, obj_token, title = it.get("kind", ""), token, it.get("title", "")
         try:
             if kind == "wiki":
@@ -466,14 +742,24 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
                     kind, obj_token = node.get("obj_type", ""), node.get("obj_token", "")
                     title = node.get("title", "") or title
             if kind not in KIND_PREFIX:
-                d.update(title=title, error=f"类型 {kind or '未知'} 暂不支持读取", fmt=DOC_FMT)
-                log.info("读不了：%s（%s）", title or token, d["error"])
+                d.update(checked=now, title=title, error=f"类型 {kind or '未知'} 暂不支持读取", fmt=DOC_FMT)
+                log.info("文档类型暂不支持")
                 skipped += 1
                 continue
+            if (saved_path and not (raw_dir / saved_path).is_file()) or d.get("img_failed") and now - d.get("verified_at", 0) >= 86400:
+                d.pop("rev", None)
             n = _read_one(kind, obj_token, token, title, d, st, raw_dir, now, http, fetch)
+            d.update(checked=now, verified_at=now, resolved_kind=kind, resolved_token=obj_token)
+            if fingerprint and fingerprint[:2] == [obj_token, kind]:
+                d["fingerprint"] = fingerprint
+            else:
+                d.pop("fingerprint", None)
+        except CollectionPaused:
+            docs[token] = before
+            raise
         except fu.FeishuError as e:
-            d.update(error=str(e)[:200], fmt=DOC_FMT)
-            log.info("读不了：%s（%s）", d.get("title") or title or token, why_unreadable(str(e)))
+            d.update(error=str(e)[:200], checked=now, fmt=DOC_FMT)
+            log.info("文档读取失败，稍后重试")
             skipped += 1
             continue
         if n is not None:
@@ -501,14 +787,14 @@ def collect_minutes(st: dict, raw_dir: Path, http=fu.http_json, fetch=fu.http_te
     for token, src in scan_links(raw_dir, MINUTES_LINK_RE):
         m = mins.setdefault(token, {})
         wait = 0 if m.get("error", "").startswith(MINUTES_NOT_READY) else DOC_FAIL_RETRY_SEC
-        if m.get("saved") or now - m.get("checked", 0) < wait:
+        if m.get("saved") or (now - m.get("checked", 0) < wait and not str(m.get("error", "")).startswith("99991403")):
             continue
-        m["checked"] = now
         try:
             text = fu.api_get_text(f"/minutes/v1/minutes/{token}/transcript",
                                    {"need_speaker": "true", "need_timestamp": "true", "file_format": "txt"},
                                    http, fetch)
         except fu.FeishuError as e:
+            m["checked"] = now
             m["error"] = str(e)[:200]
             skipped += 1
             continue

@@ -59,7 +59,7 @@ def bind(repo, home, ask=input, password=getpass.getpass, existing_only=False):
         print('网站', SITE, '\n归档',raw, '\n现有来源', ', '.join(found) or '尚未采集')
         print('登录将启用每 10 分钟同步。包括已有和新增的 AI、微信、飞书对话及可匹配的关联附件。')
         print('私人保存，AI 归类在网站处理。已共享的会话继续更新到原项目。仅限本人有权上传的归档。')
-        print('使用加密保存的个人接口凭据，权限不限上传，改密码不会撤销。将关闭本机旧版团队互查。')
+        print('使用加密保存的个人接口凭据，可管理本人同步、复盘、分类与飞书配置，改密码不会撤销。将关闭本机旧版团队互查。')
         uid = ask('网站成员账号（回车退出）\n').strip()
         if not uid:
             return None
@@ -194,6 +194,8 @@ def finish_setup(p,home,state,back):
         return restore(home,state,api,tasks)
     from team_portal.sync_client import configure_documents
     configure_documents(p)
+    from team_portal.notebook_mirror import configure
+    configure(p)
     tasks('Install')
     retire_sharing(state,tasks)
     print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')

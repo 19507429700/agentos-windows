@@ -222,8 +222,15 @@ def run_locked(profile,send=request,dry_run=False):
             tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
             report['uploaded']+=1
         except (OSError,ValueError,RuntimeError): report['failed']+=1
-    report['private_chats_normalized']=normalize_private_chats(profile,send)
-    report['classification_rules']=apply_rules(profile,send)
+    from .notebook_mirror import cycle
+    try:report['notebook']=cycle(profile,send)
+    except Exception as exc:report['notebook']='回传或备份待重试 '+type(exc).__name__
+    rows=send(profile,'/api/resources')
+    def classify_request(p,path,body=None):
+        if path=='/api/resources' and body is None:return rows
+        return send(p,path) if body is None else send(p,path,body)
+    report['private_chats_normalized']=normalize_private_chats(profile,classify_request)
+    report['classification_rules']=apply_rules(profile,classify_request)
     if not report['failed']: send(profile,'/api/sync/complete',{'device':profile['device'],'objects':len(items)})
     (state_dir/'last-result.json').write_text(json.dumps({**report,'at':time.time()},ensure_ascii=False,indent=2),encoding='utf-8')
     return report

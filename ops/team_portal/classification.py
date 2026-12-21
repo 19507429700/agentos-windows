@@ -18,7 +18,7 @@ def rules_from_rows(rows):
     return sorted((r for r in latest.values() if r.get('enabled',True)),key=lambda r:r['created'])
 
 def matches(rule,row):
-    return row.get('kind')=='chat' and row.get('source') in AI_SOURCES and row.get('claim')=='pending' and (rule['source']=='*' or rule['source']==row['source']) and rule.get('keyword','').casefold() in row.get('title','').casefold()
+    return row.get('kind')=='chat' and row.get('source') in AI_SOURCES and row.get('claim')=='pending' and (rule['source']=='*' or rule['source']==row['source']) and rule.get('keyword','').casefold() in ((row.get('display_title') if rule.get('display') and rule['action']!='publish' else None) or row.get('title','')).casefold()
 
 def apply_rules(profile,send):
     """Only pending records are eligible; manual/private/excluded choices win."""

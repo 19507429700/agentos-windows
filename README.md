@@ -1,14 +1,21 @@
-> **团队云端版请先读[成员登录、同步与飞书指南](docs/team-cloud.md)**。浏览器可直接使用工作台。下文是旧的本机方案，团队接入不需要 Tailscale。已启用云端问答的同一飞书应用请勿重复启动本机接收端。
+# AgentOS · Windows
 
-# AgentOS（Windows 版）
+[打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 
-个人 AI 助理：在手机飞书里一句话派活；它自动读你的飞书聊天、文档、邮件，每晚写复盘推到手机；出合同、出文件、起草邮件，对外发送前要你点头。方案见 [docs/plan.md](docs/plan.md)。
+只用网页直接登录。需要自动同步电脑上的聊天时，在原安装目录操作。
 
-**怎么装：照着 [docs/deploy-windows.md](docs/deploy-windows.md) 一步步做。**
+| 场景 | 操作 |
+| --- | --- |
+| 已安装，首次接入 | 先运行 `Team-Update.cmd`，再运行 `Team-Cloud.cmd`。没有入口请看[旧版接入命令](docs/team-cloud.md#首次接入) |
+| 日常更新 | 只运行 `Team-Update.cmd` |
+| 首次开启复盘或调整接入选项 | 更新后运行 `Team-Cloud.cmd` |
+| 新电脑需要本机采集 | 查看[Windows 安装指南](docs/deploy-windows.md) |
 
-本地AI对话（WorkBuddy、Claude Code、Codex、Grok Bot）采集与更新见 [docs/ai-chats.md](docs/ai-chats.md)。Grok Bot仅读取已缓存到本机的文字和语音转写。
+## 仅供维护本机独立版
 
-团队成员之间互查 AI 聊天进度（经 Tailscale，全团队统一规则，每人一条命令打开）见 [docs/team.md](docs/team.md)。
+已接入云端的成员按上方指南更新。已迁移飞书或每日复盘的电脑请勿重复启动对应的本机任务。
+
+[本机 AI 对话采集](docs/ai-chats.md) · [本机方案](docs/plan.md)
 
 ## 它在 Windows 上怎么跑
 
@@ -30,7 +37,6 @@
 - 没有单独的 agentos 账号，AI 和你用同一个 Windows 账号，靠权限规则护住钥匙。
 - 没有「运行副本」：只有一份代码，知识库直接在这里提交、备份。
 - 图片识字、读 PDF 用 Windows 自带的识字功能和 pypdf（Mac 用 Vision、PDFKit）。
-- **暂时没有微信聊天采集和公众号抓取。**
 
 ## 目录
 

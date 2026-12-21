@@ -62,6 +62,22 @@ def files_in(root, sources=None):
             if linked_path(p) or name.startswith('.env') or p.suffix.lower() in FORBIDDEN or name.endswith(('.tmp','.part')): continue
             if p.is_file(): yield p
 
+def approval_log(text):
+    """Only suppress Codex review-only archives. Preserve mixed conversations."""
+    if '>>> APPROVAL REQUEST START' not in text or 'The following is the Codex agent history' not in text:return False
+    review=None
+    instructions=None
+    found=False
+    for ts,line in re.findall(r'^- (\d\d:\d\d:\d\d) 用户：(.*)$',text,re.M):
+        line=line.strip()
+        if ts==review:continue
+        if line.startswith('# AGENTS.md instructions'):instructions=ts
+        if line.startswith('The following is the Codex agent history'):
+            review=ts
+            found=True
+        elif ts!=instructions:return False
+    return found
+
 def inventory(roots,cache,sources=None):
     grouped=defaultdict(list);titles={};plain=[];linked=set()
     for label,value in roots.items():
@@ -94,6 +110,7 @@ def inventory(roots,cache,sources=None):
                 chunks.append('\n\n--- '+relative+' ---\n'+text)
                 info=zipfile.ZipInfo(relative,date_time=(2020,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
         combined=''.join(chunks)
+        if platform=='codex' and approval_log(combined):continue
         linked.update(entry['reference'] for entry in references(combined) if entry.get('reference'))
         if platform in ('codex','workbuddy','claude','grokbot'):
             for candidate in re.findall(r'^- \d{2}:\d{2}:\d{2} 用户：(.*)$',combined,re.M):

@@ -288,6 +288,11 @@ def parse_event(src, event, fallback_session, since=''):
     if not dt:
         return None
     text = visible_text(msg.get('content'))
+    if src=='codex' and msg['role']=='user':
+        if text.lstrip().startswith('The following is the Codex agent history') and '>>> APPROVAL REQUEST START' in text:
+            return None
+        if re.fullmatch(r'(?s)\s*# AGENTS\.md instructions[^\n]*\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>\s*(?:<environment_context>.*?</environment_context>\s*)?',text):
+            return None
     # 排除每日复盘及自动执行记录，避免采集→复盘→再采集的自反馈。
     if msg.get('role') == 'user' and (text.lstrip().startswith('按技能 daily-review 写')
             or '当天往来原文（聊天、邮件、收件箱' in text):
@@ -391,6 +396,9 @@ def collect_file(db, src, path, since, cfg):
                 first = json.loads(head.readline())
                 if src == 'codex' and first.get('type') == 'session_meta':
                     meta = first.get('payload', {})
+                    origin = meta.get('source')
+                    if isinstance(origin, dict) and 'subagent' in origin:
+                        return 0, 0
                     fallback = meta.get('id') or meta.get('session_id') or fallback
                     cwd = meta.get('cwd', '')
             except (ValueError, UnicodeError):

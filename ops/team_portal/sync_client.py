@@ -1,5 +1,6 @@
 """Sync explicitly configured AgentOS raw/kb/outbox roots; never upload .agentos."""
 import argparse
+import sqlite3
 import base64
 from collections import defaultdict
 from contextlib import contextmanager
@@ -202,6 +203,14 @@ def run_locked(profile,send=request,dry_run=False):
         if not sync_status['enabled']: return {'paused':True,'uploaded':0,'failed':0}
     items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
     blocked=set() if dry_run else set(sync_status.get('blocked',[]))
+    cleanup_result=None
+    if not dry_run and 'approval_archives' in sync_status and 'raw' in profile['roots'] and (profile.get('sources') is None or 'ai' in profile['sources']):
+        from .approval_cleanup import reconcile
+        try:
+            approvals={k:v for k,v in sync_status['approval_archives'].items() if k in blocked}
+            cleanup_result=reconcile(profile,approvals,approval_log)
+        except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,sqlite3.Error):
+            print('本机审批归档暂未完成核对，已保留，下一轮重试。')
     if blocked:
         items=[i for i in items if hashlib.sha256((i['source']+'\0'+i['external_id']).encode()).hexdigest() not in blocked]
     total_items=len(items)
@@ -264,7 +273,11 @@ def run_locked(profile,send=request,dry_run=False):
         return send(p,path) if body is None else send(p,path,body)
     report['private_chats_normalized']=normalize_private_chats(profile,classify_request)
     report['classification_rules']=apply_rules(profile,classify_request)
-    if not report['failed']: send(profile,'/api/sync/complete',{'device':profile['device'],'objects':len(items)})
+    if not report['failed']:
+        summary={'device':profile['device'],'objects':len(items)}
+        if cleanup_result is not None:
+            summary['approval_cleanup']=report['approval_cleanup']=cleanup_result
+        send(profile,'/api/sync/complete',summary)
     (state_dir/'last-result.json').write_text(json.dumps({**report,'at':time.time()},ensure_ascii=False,indent=2),encoding='utf-8')
     return report
 

@@ -203,6 +203,9 @@ def run_locked(profile,send=request,dry_run=False):
         if not sync_status['enabled']: return {'paused':True,'uploaded':0,'failed':0}
     items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
     blocked=set() if dry_run else set(sync_status.get('blocked',[]))
+    from .dialogues import separate,mirror
+    observed={item['external_id'] for item in items if item['kind']=='chat'}
+    items,proof=separate(items,{} if dry_run else sync_status)
     cleanup_result=None
     if not dry_run and 'approval_archives' in sync_status and 'raw' in profile['roots'] and (profile.get('sources') is None or 'ai' in profile['sources']):
         from .approval_cleanup import reconcile
@@ -277,7 +280,11 @@ def run_locked(profile,send=request,dry_run=False):
         summary={'device':profile['device'],'objects':len(items)}
         if cleanup_result is not None:
             summary['approval_cleanup']=report['approval_cleanup']=cleanup_result
-        send(profile,'/api/sync/complete',summary)
+        account=hashlib.sha256(binding.encode()).hexdigest()[:24]
+        report['dialogues']=mirror(items,state_dir/account,observed-{i['external_id'] for i in items})
+        if proof:summary['thread_proof']=dict(list(proof.items())[:500])
+        result=send(profile,'/api/sync/complete',summary)
+        if proof:report['internal_moved']=(result or {}).get('internal_moved',0)
     (state_dir/'last-result.json').write_text(json.dumps({**report,'at':time.time()},ensure_ascii=False,indent=2),encoding='utf-8')
     return report
 

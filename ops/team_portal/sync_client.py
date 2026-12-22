@@ -63,20 +63,29 @@ def files_in(root, sources=None):
             if p.is_file(): yield p
 
 def approval_log(text):
-    """Only suppress Codex review-only archives. Preserve mixed conversations."""
-    if '>>> APPROVAL REQUEST START' not in text or 'The following is the Codex agent history' not in text:return False
-    review=None
-    instructions=None
+    """Require complete review envelopes and reject ordinary user turns."""
+    if '>>> APPROVAL REQUEST START' not in text or '>>> APPROVAL REQUEST END' not in text:return False
     found=False
+    reviewing=False
+    tools=False
+    stamp=None
     for ts,line in re.findall(r'^- (\d\d:\d\d:\d\d) 用户：(.*)$',text,re.M):
         line=line.strip()
-        if ts==review:continue
-        if line.startswith('# AGENTS.md instructions'):instructions=ts
-        if line.startswith('The following is the Codex agent history'):
-            review=ts
-            found=True
-        elif ts!=instructions:return False
-    return found
+        if line.startswith(('The following is the Codex agent history whose request action you are assessing.', 'The following is the Codex agent history added since your last approval assessment.')):
+            found=reviewing=True
+            stamp=ts
+        elif ts!=stamp:
+            if not found and line.startswith('# AGENTS.md instructions'):stamp=ts
+            else:return False
+        if tools:
+            if line=='</guardian_tool_descriptions>':tools=False
+            continue
+        if found and not reviewing and line.startswith('<guardian_tool_descriptions>'):
+            tools=True
+            continue
+        if reviewing and line=='>>> APPROVAL REQUEST END':reviewing=False
+        elif found and not reviewing and not line.startswith(('<guardian_context_omission>', '<guardian_tool_descriptions>', '</guardian_tool_descriptions>')):return False
+    return found and not reviewing and not tools
 
 def inventory(roots,cache,sources=None):
     grouped=defaultdict(list);titles={};plain=[];linked=set()
@@ -189,8 +198,12 @@ def run_locked(profile,send=request,dry_run=False):
         if health.get('mode')!='cloud' or health.get('instance')!=profile.get('expected_instance'): raise RuntimeError('云端实例与已绑定服务器不匹配，未上传资料')
         identity=send(profile,'/api/me')
         if identity['user']['id']!=profile['user_id']: raise RuntimeError('同步凭据不属于所配置账号，未上传资料')
-        if not send(profile,'/api/sync/status')['enabled']: return {'paused':True,'uploaded':0,'failed':0}
+        sync_status=send(profile,'/api/sync/status')
+        if not sync_status['enabled']: return {'paused':True,'uploaded':0,'failed':0}
     items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
+    blocked=set() if dry_run else set(sync_status.get('blocked',[]))
+    if blocked:
+        items=[i for i in items if hashlib.sha256((i['source']+'\0'+i['external_id']).encode()).hexdigest() not in blocked]
     total_items=len(items)
     documents=include_documents(profile,state_dir)
     if not profile.get('include_files',False):
@@ -235,6 +248,9 @@ def run_locked(profile,send=request,dry_run=False):
             if result['status']=='inserted' and item['kind']=='chat' and item['source'] in ('wechat','feishu'):
                 record=send(profile,'/api/resources/'+result['id'])
                 if record['claim']=='pending': send(profile,'/api/classify',{'ids':[result['id']],'action':'private'})
+            if result['status']=='recycled':
+                report['unchanged']+=1
+                continue
             previous[object_key]=signature
             tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
             report['uploaded']+=1

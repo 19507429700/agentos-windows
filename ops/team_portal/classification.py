@@ -1,7 +1,7 @@
 """Account-owned declarative classification, compatible with the cloud rules store."""
 import json
 
-AI_SOURCES={'codex','workbuddy','claude','grokbot','chatgpt','deepseek'}
+AI_SOURCES={'codex','workbuddy','claude','grokbot','zcode','antigravity','chatgpt','deepseek'}
 PRIVATE_CHAT_SOURCES={'wechat','feishu'}
 PREFIX='classification-v1:'
 

@@ -4,7 +4,7 @@ from contextlib import closing
 from pathlib import Path
 from .chat_context import markdown
 
-KEY=re.compile(r'conversation:(codex|workbuddy|claude|grokbot):([a-f0-9]{16})')
+KEY=re.compile(r'conversation:(codex|workbuddy|claude|grokbot|zcode|antigravity):([a-f0-9]{16})')
 
 def internal_threads(home):
     """Only typed subagent metadata is evidence. Empty titles and repeated text are not."""

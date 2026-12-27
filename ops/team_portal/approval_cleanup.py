@@ -19,10 +19,10 @@ def collector_lock(state):
             fcntl.flock(h.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
 
-def cleanup(raw,state,cache,blocked,detect,dest,expected=None):
+def cleanup(raw,state,cache,blocked,detect,dest,expected=None,preview=False,confirmed=None):
     raw,state,cache,dest=map(lambda f:Path(f).resolve(),(raw,state,cache,dest))
     dbpath=state/'ai_chats.db'
-    if not blocked or raw.name!='raw' or not dbpath.is_file() or dbpath.is_symlink():return 0
+    if not blocked or raw.name!='raw' or not dbpath.is_file() or dbpath.is_symlink():return [] if preview else 0
     if dest.is_relative_to(raw) or dest.is_relative_to(raw.parent):raise ValueError('恢复副本不能存放在同步范围内')
     def checked(f,parent):
         return f.is_file() and f.resolve()==f and f.is_relative_to(parent) and f.stat().st_nlink==1
@@ -50,6 +50,9 @@ def cleanup(raw,state,cache,blocked,detect,dest,expected=None):
                 if not all(f.read_text('utf-8-sig').splitlines()[7:]==lines and z.read(f.relative_to(raw).as_posix())==f.read_bytes() for f,lines in files.items()):continue
             chosen.append((sid,key,rows,files,arc))
         if expected is not None and len(chosen)!=expected:raise ValueError('候选数量已变化，未处理')
+        keys=sorted(signature(row[1]) for row in chosen)
+        if preview:return keys
+        if confirmed is not None and set(keys)!=confirmed:raise ValueError('审批清单变化')
         if not chosen:return 0
         dest.mkdir(parents=True,exist_ok=True,mode=0o700)
         backup=dest/('reviews-'+str(time.time_ns())+'.zip')

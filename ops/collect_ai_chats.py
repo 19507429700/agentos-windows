@@ -34,7 +34,7 @@ RAW = Path(os.environ.get('AGENTOS_RAW', '/Users/agentos/agentos/spaces/me/raw' 
                           else REPO / 'spaces/me/raw'))
 TZ = timezone(timedelta(hours=8))
 CODEX_HOME = Path(os.path.expandvars(os.environ.get('CODEX_HOME', str(HOME/'.codex')))).expanduser()
-DEFAULT_ROOTS = {'workbuddy': [str(HOME/'.workbuddy/projects')],
+DEFAULT_ROOTS = {'zcode':[str(STATE/'exports/zcode')], 'antigravity':[str(STATE/'exports/antigravity')],'workbuddy': [str(HOME/'.workbuddy/projects')],
                  'claude': [str(HOME/'.claude/projects')],
                  'codex': [str(CODEX_HOME/'sessions'), str(CODEX_HOME/'archived_sessions')],
                  **default_snapshot_roots(HOME, STATE)}
@@ -255,7 +255,18 @@ def parse_event(src, event, fallback_session, since=''):
     if not isinstance(event, dict):
         return None
     kind = event.get('type')
-    if src == 'workbuddy':
+    if src in ('zcode','antigravity'):
+        # Opt-in text exports only. Never follow paths or attachments in imported data.
+        sid=event.get('sessionId') or event.get('conversationId')
+        eid=event.get('id') or event.get('messageId')
+        if not isinstance(sid,str) or not sid.strip() or not isinstance(eid,str) or not eid.strip():return None
+        if event.get('role') not in ('user','assistant') or event.get('channel') in ('analysis','summary','tool'):return None
+        if not isinstance(event.get('content'),str):return None
+        dt=timestamp(event.get('timestamp'))
+        text=clean_text(event['content'])
+        if not text or not dt or dt.date().isoformat()<since:return None
+        return dict(src=src,session=sid,id=eid,role=event['role'],at=dt.isoformat(timespec='microseconds'),day=dt.date().isoformat(),text=text)
+    elif src == 'workbuddy':
         if kind != 'message':
             return None
         msg = event

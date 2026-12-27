@@ -72,7 +72,7 @@ def bind(repo, home, ask=input, password=getpass.getpass, existing_only=False):
     if request(p,'/api/storage/health').get('instance') != p['expected_instance']:
         raise SetupError('服务实例不一致，未启用。')
     me=request(p,'/api/me')['user']
-    if me['id']!=p['user_id'] or me['role']!='member':
+    if me['id']!=p['user_id'] or me['role'] not in ('member','admin'):
         raise SetupError('绑定账号或角色不匹配。')
     return p
 
@@ -227,7 +227,7 @@ if __name__=='__main__':
         try:
             validate(raw, OPTIONS)
             sessions={p.stem for p in files_in(raw,{'ai'}) if p.suffix.lower()=='.md'
-                      and re.fullmatch(r'(workbuddy|claude|codex|grokbot)-[0-9a-f]{16}',p.stem)}
+                      and re.fullmatch(r'(workbuddy|claude|codex|grokbot|zcode|antigravity)-[0-9a-f]{16}',p.stem)}
             print('当前目录能识别的本机 AI 会话数：',len(sessions))
         except (ValueError,OSError):
             print('未能统计，请检查当前安装目录的归档。')

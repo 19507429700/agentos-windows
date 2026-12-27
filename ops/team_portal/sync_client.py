@@ -98,7 +98,7 @@ def inventory(roots,cache,sources=None):
             key=None;title=p.stem;platform=source
             if label=='raw' and p.suffix.lower()=='.md':
                 if source=='ai':
-                    match=re.fullmatch(r'(workbuddy|claude|codex|grokbot)-([0-9a-f]{16})',p.stem)
+                    match=re.fullmatch(r'(workbuddy|claude|codex|grokbot|zcode|antigravity)-([0-9a-f]{16})',p.stem)
                     if match: platform=match[1];key='conversation:'+match[1]+':'+match[2];title=match[1]+' · 会话 '+match[2][:8]
                 elif source in ('wechat','feishu'):
                     with p.open('r',encoding='utf-8-sig',errors='strict') as f: header=f.read(2048)
@@ -122,7 +122,7 @@ def inventory(roots,cache,sources=None):
         combined=''.join(chunks)
         if platform=='codex' and approval_log(combined):continue
         linked.update(entry['reference'] for entry in references(combined) if entry.get('reference'))
-        if platform in ('codex','workbuddy','claude','grokbot'):
+        if platform in ('codex','workbuddy','claude','grokbot','zcode','antigravity'):
             for candidate in re.findall(r'^- \d{2}:\d{2}:\d{2} 用户：(.*)$',combined,re.M):
                 candidate=candidate.strip()
                 if not candidate or candidate.startswith(('#','<','The following is','---','[图片','[截图','[文件')): continue
@@ -188,9 +188,13 @@ def include_documents(profile,state_dir):
     return profile.get('feishu_documents') is True or (flag.is_file() and flag.read_text('utf8').strip()==str(profile.get('user_id','')) and bool(profile.get('user_id')))
 
 def run(profile,send=request,dry_run=False):
-    with device_lock(Path(profile['state_dir']).resolve()): return run_locked(profile,send,dry_run)
+    from .device_round import execute
+    with device_lock(Path(profile['state_dir']).resolve()): return execute(run_locked,profile,send,dry_run)
 
-def run_locked(profile,send=request,dry_run=False):
+def run_locked(profile,send=request,dry_run=False,ctx=None):
+    from . import device_round as dr
+    ctx=ctx or {'info':{}}
+    stats=ctx['info']
     state_dir=Path(profile['state_dir']).resolve();state_dir.mkdir(parents=True,exist_ok=True)
     asset_support=dry_run
     if not dry_run:
@@ -200,7 +204,12 @@ def run_locked(profile,send=request,dry_run=False):
         identity=send(profile,'/api/me')
         if identity['user']['id']!=profile['user_id']: raise RuntimeError('同步凭据不属于所配置账号，未上传资料')
         sync_status=send(profile,'/api/sync/status')
+        dr.start(profile,send,sync_status,ctx)
         if not sync_status['enabled']: return {'paused':True,'uploaded':0,'failed':0}
+    if not dry_run and profile.get('sources') and 'raw' in profile['roots']:
+        root=Path(profile['roots']['raw'])
+        if not root.is_dir() or any(linked_path(n) for n in (root,*root.parents)):
+            raise ValueError('归档目录缺失或不安全')
     items=inventory(profile['roots'],state_dir/'conversation-cache',profile.get('sources'))
     blocked=set() if dry_run else set(sync_status.get('blocked',[]))
     from .dialogues import separate,mirror
@@ -211,11 +220,17 @@ def run_locked(profile,send=request,dry_run=False):
         from .approval_cleanup import reconcile
         try:
             approvals={k:v for k,v in sync_status['approval_archives'].items() if k in blocked}
-            cleanup_result=reconcile(profile,approvals,approval_log)
+            if 'fleet' in sync_status:
+                cleanup_result=dr.reconcile(profile,approvals,approval_log,ctx.get('job'),ctx)
+            else:cleanup_result=reconcile(profile,approvals,approval_log)
         except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,sqlite3.Error):
+            stats['audit_failed']=1
             print('本机审批归档暂未完成核对，已保留，下一轮重试。')
+    stats['internal']=len(observed)-sum(i['kind']=='chat' for i in items)
+    before=len(items)
     if blocked:
         items=[i for i in items if hashlib.sha256((i['source']+'\0'+i['external_id']).encode()).hexdigest() not in blocked]
+    stats['blocked']=before-len(items)
     total_items=len(items)
     documents=include_documents(profile,state_dir)
     if not profile.get('include_files',False):
@@ -233,6 +248,9 @@ def run_locked(profile,send=request,dry_run=False):
                 if text is not None and len(text)>2*1024*1024: raise ValueError('text limit')
             except (OSError,ValueError): report['failed']+=1
         return {**report,'dry_run':True,'uploaded':0}
+    if ctx.get('run') and (profile.get('sources') is None or 'ai' in profile['sources']):
+        try:dr.inspect(items,sync_status['fleet'],stats)
+        except (OSError,ValueError,sqlite3.Error):stats['audit_failed']=1
     cursor=state_dir/'cursor.json';previous=json.loads(cursor.read_text(encoding='utf-8')) if cursor.exists() else {}
     binding=profile['expected_instance']+':'+profile['user_id']
     if previous.get('__binding')!=binding: previous={'__binding':binding}
@@ -266,10 +284,17 @@ def run_locked(profile,send=request,dry_run=False):
             previous[object_key]=signature
             tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
             report['uploaded']+=1
-        except (OSError,ValueError,RuntimeError): report['failed']+=1
+        except (OSError,ValueError,RuntimeError) as problem:
+            report['failed']+=1
+            stats.setdefault('reason',dr.error(problem))
+        finally:
+            stats.update({k:report[k] for k in ('uploaded','unchanged','failed')})
     from .notebook_mirror import cycle
-    try:report['notebook']=cycle(profile,send)
-    except Exception as exc:report['notebook']='回传或备份待重试 '+type(exc).__name__
+    try:report['notebook']=cycle(profile,send,stats)
+    except Exception as exc:
+        stats.setdefault('mirror','failed')
+        stats.setdefault('backup','failed')
+        report['notebook']='回传或备份待重试 '+type(exc).__name__
     rows=send(profile,'/api/resources')
     def classify_request(p,path,body=None):
         if path=='/api/resources' and body is None:return rows

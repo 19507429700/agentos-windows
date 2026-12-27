@@ -102,10 +102,13 @@ def backup(root,data,state):
         data['pushed'][key]=dict(sha=sha,digest=data['known'][key])
         save(state,data)
 
-def cycle(p,send):
+def cycle(p,send,metrics=None):
+    if metrics is None:metrics={}
     root=home(p)
     state=root/'state.json'
-    if not state.exists():return '未启用'
+    if not state.exists():
+        metrics.update(mirror='off',backup='off')
+        return '未启用'
     data=json.loads(state.read_text('utf8'))
     known=data['known']
     status=send(p,'/api/personal-review')
@@ -118,15 +121,20 @@ def cycle(p,send):
             data.pop('stamp',None)
             continue
         if tr.digest(f.read_text('utf8'))!=h:conflicts.append(k)
-    if stamp!=data.get('stamp'):
+    for _ in range(8):
+        if stamp==data.get('stamp'):break
+        before=dict(known)
         result=send(p,'/api/personal-review',dict(op='pull',known=known))
         for key,body in result['files'].items():
             if install(root,key,body,known.get(key)):known[key]=tr.digest(body)
             elif key not in conflicts:conflicts.append(key)
         if not result['more'] and not conflicts:data['stamp']=stamp
+        if not result['more'] or before==known:break
     data['conflicts']=conflicts
     if json.loads(state.read_text('utf8'))!=data:save(state,data)
+    metrics.update(pages=len(known),mirror='conflict' if conflicts else 'pending' if data.get('stamp')!=stamp else 'ok')
     if conflicts:return '保留本机改动，冲突 '+str(len(conflicts))
     backup(root,data,state)
     pending=sum(data['pushed'].get(k,{}).get('digest')!=h for k,h in known.items())
+    metrics['backup']=('pending' if pending else 'ok') if data.get('repo') else 'off'
     return '本机副本 '+str(len(known))+' 页，'+('待备份 '+str(pending) if data.get('repo') else 'GitHub 未启用')

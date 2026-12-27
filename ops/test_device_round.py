@@ -90,3 +90,9 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(mac.archive({}),self.base/'legacy')
                 self.assertEqual(mac.archive(dict(archive=str(self.raw))),self.raw)
                 self.assertFalse(mac.loaded('com.agentos.nonexistent-fixture'))
+    def test_archive_failure_reaches_owner(self):
+        self.p['_bound_archive']=True
+        self.p['roots']['raw']=str(self.base/'missing/spaces/me/raw')
+        with self.assertRaises(ValueError):sc.run(self.p,self.send)
+        self.assertEqual(self.receipts[-1]['info']['reason'],'archive')
+        self.assertFalse(self.items)

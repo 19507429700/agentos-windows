@@ -146,8 +146,7 @@ def setup(home, binding, current=None):
 
 def cycle(home):
     profile = json.loads(protect((home/'binding.dat').read_bytes(),True))
-    validate(Path(profile['roots']['raw']),profile['sources'])
-    profile.update(url=SITE, state_dir=str(home),include_files=False)
+    profile.update(url=SITE, state_dir=str(home),include_files=False,_bound_archive=True)
     from .device_status import report
     from .sync_client import request
     checked=False

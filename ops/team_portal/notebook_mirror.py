@@ -26,37 +26,20 @@ def private(repo):
     return meta['id']
 
 def configure(p):
-    try:
-        root=home(p)
-        state=root/'state.json'
-        if not state.exists():
-            if input('开启云端人物、项目和每日复盘及本地回传？需要先在网站配置模型。输入 Y 开始，回车跳过 ').strip().upper()!='Y':return
-            health=tr.request(p,'/api/storage/health')
-            if not health.get('personal_device') or health.get('instance')!=p['expected_instance'] or tr.request(p,'/api/me')['user']['id']!=p['user_id']:
-                raise ValueError('请核对账号并先升级网站至 3.0.2')
-            if not tr.request(p,'/api/sync/status')['enabled']:raise ValueError('同步已暂停')
-            kb=Path(p['roots']['raw']).parent/'kb'
-            kb.mkdir(exist_ok=True)
-            if not tr.request(p,'/api/personal-review').get('imported'):
-                if not tr.migrate(p,kb):return
-            else:
-                if input('已移交。输入 YES 停用本机复盘并接收本人云端副本，回车取消 ').strip()!='YES':return
-                tr.stop_local()
-            root.mkdir(mode=0o700,parents=True,exist_ok=True)
-            save(state,dict(known={},pushed={}))
-        print('本机云端笔记副本（只读使用）',root/'kb')
-        data=json.loads(state.read_text('utf8'))
-        repo=input('可选 GitHub 备份（需 gh 已登录）。输入本人私有仓库 用户名/仓库名，回车保持，N 停用 ').strip()
-        if repo=='N':
-            data.pop('repo',None)
+    from . import onboarding
+    return onboarding.configure(p)
+
+def configure_backup(root,state):
+    data=json.loads(state.read_text('utf8'))
+    repo=input('可选 GitHub 备份（需 gh 已登录）。输入本人私有仓库 用户名/仓库名，回车保持，N 停用 ').strip()
+    if repo=='N':
+        data.pop('repo',None)
+        save(state,data)
+    elif repo:
+        ident=private(repo)
+        if input('将本人云端知识库持续上传到 '+repo+'，输入 YES 授权 ').strip()=='YES':
+            data.update(repo=repo,repo_id=ident,pushed={})
             save(state,data)
-        elif repo:
-            ident=private(repo)
-            if input('将本人云端知识库持续上传到 '+repo+'，输入 YES 授权 ').strip()=='YES':
-                data.update(repo=repo,repo_id=ident,pushed={})
-                save(state,data)
-    except Exception as exc:
-        print('复盘或私有备份设置未完成，普通同步继续。',str(exc) if type(exc)==ValueError else type(exc).__name__,getattr(exc,'code',''))
 
 def checked(root,key):
     if not re.fullmatch(r'(?:profile|decisions|daily/\d{4}-\d\d-\d\d|(?:people|projects)/[^/\\:*?"<>|\x00-\x1f]{1,140})\.md',key):

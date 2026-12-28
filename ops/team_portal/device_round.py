@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import Counter
 from contextlib import closing
 
-VERSION='3.2.0'
+VERSION='3.2.2'
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def error(e):
     msg=str(e)
@@ -85,6 +85,9 @@ def start(profile,send,status,ctx):
     if 'fleet' not in status:return
     info=dict(version=VERSION,platform={'win32':'Windows','darwin':'macOS'}.get(sys.platform,'other'))
     key=digest(profile['user_id']+'\0'+profile['device'])[:24]
+    if status['fleet'].get('setup_receipt') is True:
+        from . import onboarding
+        info['setup']=onboarding.status(profile)
     ctx['info'].update(info)
     ctx.update(job=status['fleet']['jobs'].get(key),run=uuid.uuid4().hex)
     notify(profile,send,ctx,'running')

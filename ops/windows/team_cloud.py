@@ -175,11 +175,20 @@ def wizard():
     state=Path.home()/'.agentos'
     if (state/'cloud-upload-20261203/private/cloud-sync-profile.json').exists():
         raise SetupError('已有原管理员同步程序，无需安装成员任务。')
+    from team_portal import onboarding
+    from team_portal.device_status import snapshot
+    if sys.argv[1:]==['check']:
+        if not (home/'binding.dat').is_file():
+            print('CHECK INCOMPLETE  本机未绑定，请本人运行 Team-Cloud。')
+            raise SystemExit(2)
+        p=bind(ROOT,home,existing_only=True)
+        raise SystemExit(onboarding.inspect(p,snapshot()['scheduler']))
     back=sys.argv[1:]==['local']
+    if not back:onboarding.require_terminal()
     print('管理员可见资料分类数量、最近同步时间、同步任务、旧互查及本机飞书任务状态。状态上报不含聊天内容或文件名。')
     p=bind(ROOT,home,existing_only=back)
     if not p:
-        return
+        raise SystemExit('未绑定，尚未接入。')
     from team_portal.device_status import report
     try:
         return finish_setup(p,home,state,back)
@@ -192,14 +201,17 @@ def finish_setup(p,home,state,back):
         return request(p,path,body)
     if back:
         return restore(home,state,api,tasks)
+    from team_portal import onboarding
     from team_portal.sync_client import configure_documents
-    configure_documents(p)
-    from team_portal.notebook_mirror import configure
-    configure(p)
+    result=onboarding.configure(p)
+    if result not in ('pending','failed'):
+        try:configure_documents(p)
+        except EOFError:print('保留飞书文档原设置。')
     tasks('Install')
     retire_sharing(state,tasks)
     print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')
     print('已关闭旧 AgentOS 团队互查，保留采集任务和 Tailscale 软件。')
+    onboarding.finish(result)
     if (home/'bridge-cutover.json').exists():
         agent=api('/api/feishu/agent')
         if agent['enabled']:
@@ -213,7 +225,7 @@ def finish_setup(p,home,state,back):
     if input('迁移请输入 Y，只同步请直接回车：').strip().upper()=='Y':
         migrate(state,api,tasks)
     else:
-        print('本次仅启用资料同步，未迁移飞书机器人。')
+        print('未迁移飞书机器人，保留前述接入设置。')
 
 
 if __name__=='__main__':

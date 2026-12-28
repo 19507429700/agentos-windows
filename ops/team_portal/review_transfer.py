@@ -55,7 +55,7 @@ if ((Get-ScheduledTask -TaskName 'AgentOS-daily-review' -TaskPath '\\').State -n
         if state().returncode==0:raise ValueError('本机任务未停用')
     else:raise ValueError('未知系统')
 
-def migrate(p,root,ask=True):
+def migrate(p,root,ask=True,expected=None):
     url='/api/personal-review'
     health=request(p,'/api/storage/health')
     if health.get('mode')!='cloud' or not p.get('expected_instance') or health['instance']!=p['expected_instance']:raise ValueError('服务器不匹配')
@@ -65,6 +65,8 @@ def migrate(p,root,ask=True):
     old=request(p,url)
     files=read(root)
     key=manifest(files)
+    if expected is not None and (expected!=key or old.get('imported')):
+        raise ValueError('清单或云端接管状态已变化，请重新核对。')
     print(account.get('name') or account['id'],len(files),'份个人笔记。仅上传到本人小窝，云端每日复盘会将已同步资料节选交给个人模型，可能计费。')
     if ask and input('确认其他电脑未重复复盘，并同意移交？输入 YES 继续：').strip()!='YES':return
     if old.get('imported') and not old['enabled']:raise ValueError('本人已暂停复盘，未自动恢复')

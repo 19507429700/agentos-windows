@@ -8,7 +8,7 @@
 #   4. 插电时不睡眠
 #   5. 在「任务计划程序」里装定时任务：飞书机器人（登录后常驻）、采集邮件、飞书、微信、讯飞录音笔，抓公众号文章，提取文字（每 10 分钟）、
 #      每日复盘（23:00）、知识库备份（03:00）。电脑关着错过了，开机后补跑。
-param([switch]$TeamCloud,[ValidateSet('Setup','Status','Local','Pause')][string]$TeamAction='Setup')
+param([switch]$TeamCloud,[ValidateSet('Setup','Status','Local','Pause','Check')][string]$TeamAction='Setup')
 $ErrorActionPreference = "Stop"
 if ($TeamCloud) {
     # Existing installations only need the client. Skip dependencies, power settings and all collectors.

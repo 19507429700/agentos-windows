@@ -33,4 +33,4 @@ if(!$target){
 if($target -notmatch '^[0-9a-f]{40}$'){throw '版本格式不正确。'}
 git merge --no-edit --no-autostash $target
 if($LASTEXITCODE){throw '合并未完成，请保留现场并联系管理员。不会自动覆盖。'}
-Write-Host "已包含版本 $target。已绑定的同步任务下一轮使用更新后的程序。"
+Write-Host "已包含版本 $target。已绑定的同步任务下一轮使用更新后的程序。更新不包含授权，核实三项请运行 Team-Cloud.cmd check，补开请本人运行 Team-Cloud.cmd。"

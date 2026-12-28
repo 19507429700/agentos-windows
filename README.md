@@ -2,6 +2,8 @@
 
 [打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 
+**[3.2.2 单行更新、补开复盘和回传、AI 代办与验收](docs/member-setup.md)**
+
 只用网页直接登录。需要自动同步电脑上的聊天时，在原安装目录操作。
 
 | 场景 | 操作 |

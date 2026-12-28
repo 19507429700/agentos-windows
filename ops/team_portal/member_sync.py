@@ -126,7 +126,7 @@ def setup(home, binding, current=None):
         raise ValueError('没有可识别会话，未绑定。')
     uid = current['user_id'] if current else input('本人网站登录账号（普通成员）\n').strip()
     print('将持续上传到', SITE, uid, sources, '。请确认自己有权上传。')
-    print('已共享会话会继续更新到原项目。缩小范围不会删除已上传资料。')
+    print('请核对网站共享范围，3.2.0 起默认固定版本，仅持续共享会跟随新消息。缩小范围不会删除已上传资料。')
     if not current:
         print('将申请长期个人接口凭据，可管理本人同步、复盘、分类与飞书配置，改密不会撤销。')
     if not uid or input('确认保存并授权同步请输入网站账号，其他输入取消\n').strip() != uid:

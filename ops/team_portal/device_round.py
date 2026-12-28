@@ -4,13 +4,13 @@ from pathlib import Path
 from collections import Counter
 from contextlib import closing
 
-VERSION='3.0.12'
+VERSION='3.2.0'
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def error(e):
     msg=str(e)
     if '401' in msg or '403' in msg:return 'auth'
     if '超限' in msg or '100MB' in msg or '413' in msg:return 'size'
-    if 'HTTP 400' in msg or 'HTTP 409' in msg:return 'conflict'
+    if 'HTTP 400' in msg or 'HTTP 409' in msg or '冲突' in msg:return 'conflict'
     if 'HTTP ' in msg:return 'http'
     if isinstance(e,(FileNotFoundError,UnicodeError,ValueError)):return 'archive'
     if isinstance(e,(ConnectionError,TimeoutError)) or hasattr(e,'reason'):return 'network'

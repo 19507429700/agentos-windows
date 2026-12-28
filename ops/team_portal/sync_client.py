@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
 import zipfile
+import zlib
 
 from .archive_format import CHUNK,MAX_FILE, references
 from .classification import apply_rules,normalize_private_chats
@@ -21,6 +22,8 @@ import stat
 
 TEXT={'.md','.txt','.json','.jsonl','.csv','.tsv','.log','.html','.xml'}
 FORBIDDEN={'.env','.pem','.key','.pfx','.p12','.db','.sqlite','.sqlite3'}
+CHAT_LIMIT=32*1024*1024  # UTF-8 bytes, including dated archive headings
+CHAT_BLOCK=512*1024
 
 class SyncBusy(RuntimeError): pass
 
@@ -112,12 +115,13 @@ def inventory(roots,cache,sources=None):
     cache.mkdir(parents=True,exist_ok=True)
     for (platform,key),parts in grouped.items():
         title=titles[(platform,key)]
-        digest=hashlib.sha256(key.encode()).hexdigest();archive=cache/(digest+'.zip');chunks=[]
+        digest=hashlib.sha256(key.encode()).hexdigest();archive=cache/(digest+'.zip');chunks=[];manifest=[]
         # A single cloud resource per conversation, across all archived dates.
         with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED) as z:
             for relative,p in sorted(parts):
                 data=p.read_bytes();text=data.decode('utf-8-sig')
                 chunks.append('\n\n--- '+relative+' ---\n'+text)
+                manifest.append([relative,len(text),data.startswith(b'\xef\xbb\xbf')])
                 info=zipfile.ZipInfo(relative,date_time=(2020,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
         combined=''.join(chunks)
         if platform=='codex' and approval_log(combined):continue
@@ -127,7 +131,7 @@ def inventory(roots,cache,sources=None):
                 candidate=candidate.strip()
                 if not candidate or candidate.startswith(('#','<','The following is','---','[图片','[截图','[文件')): continue
                 title=platform+' · '+' '.join(candidate.split())[:54];break
-        plain.append({'source':platform,'external_id':key,'title':title[:180],'kind':'chat','path':archive,'content':combined})
+        plain.append({'source':platform,'external_id':key,'title':title[:180],'kind':'chat','path':archive,'content':combined,'manifest':manifest})
     for item in plain:
         ref=item['external_id']
         item['linked_asset']=ref in linked
@@ -191,6 +195,61 @@ def run(profile,send=request,dry_run=False):
     from .device_round import execute
     with device_lock(Path(profile['state_dir']).resolve()): return execute(run_locked,profile,send,dry_run)
 
+def sync_key(item):
+    return hashlib.sha256((item['source']+'\0'+item['external_id']).encode()).hexdigest()
+
+def chat_upload(profile,send,item,remote,expected):
+    """Only the missing suffix crosses the wire; the cloud verifies the complete digest."""
+    key=sync_key(item)
+    raw=item['content'].encode()
+    if len(raw)>CHAT_LIMIT:raise ValueError('会话正文超限 32 MiB')
+    fp=hashlib.sha256(raw).hexdigest()
+    expected[key]=fp
+    old=remote.get(key,{})
+    if old.get('fp')==fp and old.get('file'):return {'status':'unchanged'}
+    prefix=old.get('size',0)
+    if not 0<prefix<=len(raw) or hashlib.sha256(raw[:prefix]).hexdigest()!=old.get('fp'):
+        prefix=0  # Historical backfill; server also checks for dropped turns.
+    data=raw[prefix:]
+    delta=hashlib.sha256(data).hexdigest()
+    archive=dict(revision=old.get('revision',0),fp=fp,prefix=prefix,parts=item['manifest'],
+                 total=len(data),sha256=delta)
+    if len(data)<=CHAT_BLOCK:
+        archive['inline']=base64.b64encode(zlib.compress(data)).decode()
+    else:
+        def block(offset,chunk):
+            return send(profile,'/api/sync/blob',dict(transcript=True,sha256=delta,total=len(data),
+                offset=offset,data=base64.b64encode(zlib.compress(chunk)).decode() if chunk else ''))
+        offset=block(0,b'')['offset']
+        if not 0<=offset<=len(data):raise ValueError('续传位置无效')
+        while offset<len(data):
+            nxt=block(offset,data[offset:offset+CHAT_BLOCK])['offset']
+            if not offset<nxt<=len(data):raise ValueError('续传位置冲突')
+            offset=nxt
+    payload={k:item[k] for k in ('source','external_id','title','kind')}
+    payload.update(filename=item['path'].name,archive=archive)
+    return send(profile,'/api/sync/item',payload)
+
+def normal_upload(profile,send,item,previous):
+    p=item['path'];total=p.stat().st_size
+    if total>MAX_FILE: raise ValueError('单文件超过100MB')
+    content=item['content']
+    if content is None: content=p.read_text(encoding='utf-8-sig') if p.suffix.lower() in TEXT else ''
+    if len(content)>2*1024*1024: raise ValueError('单个会话正文超限，请先升级云端')
+    sha=sha_file(p)
+    payload={k:item[k] for k in ('source','external_id','title','kind')}
+    payload.update(content=content,filename=p.name[:180],blob_sha256=sha)
+    signature=hashlib.sha256(json.dumps(payload,ensure_ascii=False).encode()).hexdigest()
+    if previous.get(sync_key(item))==signature:return {'status':'unchanged'}
+    progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':0,'data':''})
+    with p.open('rb') as f:
+        while not progress['complete']:
+            offset=progress['offset'];f.seek(offset);block=f.read(CHUNK)
+            progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':offset,'data':base64.b64encode(block).decode()})
+    result=send(profile,'/api/sync/item',payload)
+    result['_signature']=signature
+    return result
+
 def run_locked(profile,send=request,dry_run=False,ctx=None):
     from . import device_round as dr
     ctx=ctx or {'info':{}}
@@ -249,12 +308,13 @@ def run_locked(profile,send=request,dry_run=False,ctx=None):
                 if item['path'].stat().st_size>MAX_FILE: raise ValueError('file limit')
                 text=item['content']
                 if text is None and item['path'].suffix.lower() in TEXT: text=item['path'].read_text(encoding='utf-8-sig')
-                if text is not None and len(text)>2*1024*1024: raise ValueError('text limit')
+                if item['kind']=='chat':
+                    if len(text.encode())>CHAT_LIMIT:raise ValueError('会话正文超限')
+                elif text is not None and len(text)>2*1024*1024: raise ValueError('text limit')
             except (OSError,ValueError): report['failed']+=1
         return {**report,'dry_run':True,'uploaded':0}
-    if ctx.get('run') and (profile.get('sources') is None or 'ai' in profile['sources']):
-        try:dr.inspect(items,sync_status['fleet'],stats)
-        except (OSError,ValueError,sqlite3.Error):stats['audit_failed']=1
+    remote=sync_status.get('transcripts')
+    expected={}
     cursor=state_dir/'cursor.json';previous=json.loads(cursor.read_text(encoding='utf-8')) if cursor.exists() else {}
     binding=profile['expected_instance']+':'+profile['user_id']
     if previous.get('__binding')!=binding: previous={'__binding':binding}
@@ -262,37 +322,42 @@ def run_locked(profile,send=request,dry_run=False,ctx=None):
     items.sort(key=lambda item: item['kind']!='chat')
     for item in items:
         try:
-            p=item['path'];total=p.stat().st_size
-            if total>MAX_FILE: raise ValueError('单文件超过100MB')
-            content=item['content']
-            if content is None: content=p.read_text(encoding='utf-8-sig') if p.suffix.lower() in TEXT else ''
-            if len(content)>2*1024*1024: raise ValueError('单个会话正文超限')
-            sha=sha_file(p)
-            payload={k:item[k] for k in ('source','external_id','title','kind')}
-            payload.update(content=content,filename=p.name[:180],blob_sha256=sha)
-            signature=hashlib.sha256(json.dumps(payload,ensure_ascii=False).encode()).hexdigest();object_key=hashlib.sha256((item['source']+'\0'+item['external_id']).encode()).hexdigest()
-            if previous.get(object_key)==signature: report['unchanged']+=1;continue
-            # Resume only from the server-confirmed position; retries do not create duplicates.
-            progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':0,'data':''})
-            with p.open('rb') as f:
-                while not progress['complete']:
-                    offset=progress['offset'];f.seek(offset);block=f.read(CHUNK)
-                    progress=send(profile,'/api/sync/blob',{'sha256':sha,'total':total,'offset':offset,'data':base64.b64encode(block).decode()})
-            result=send(profile,'/api/sync/item',payload)
+            if remote is not None and item['kind']=='chat':
+                result=chat_upload(profile,send,item,remote,expected)
+            else:
+                result=normal_upload(profile,send,item,previous)
             if result['status']=='inserted' and item['kind']=='chat' and item['source'] in ('wechat','feishu'):
                 record=send(profile,'/api/resources/'+result['id'])
                 if record['claim']=='pending': send(profile,'/api/classify',{'ids':[result['id']],'action':'private'})
-            if result['status']=='recycled':
+            if '_signature' in result and result['status']!='recycled':
+                previous[sync_key(item)]=result['_signature']
+                tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
+            if result['status'] in ('recycled','unchanged'):
                 report['unchanged']+=1
                 continue
-            previous[object_key]=signature
-            tmp=cursor.with_suffix('.tmp');tmp.write_text(json.dumps(previous),encoding='utf-8');tmp.replace(cursor)
             report['uploaded']+=1
         except (OSError,ValueError,RuntimeError) as problem:
             report['failed']+=1
             stats.setdefault('reason',dr.error(problem))
         finally:
             stats.update({k:report[k] for k in ('uploaded','unchanged','failed')})
+    if remote is not None:
+        # Verify after uploads, including retries after the last acknowledgement was lost.
+        # Reuse the initial server manifest on unchanged rounds.
+        if report['uploaded'] or report['failed']:
+            sync_status=send(profile,'/api/sync/status')
+        cloud=sync_status['transcripts']
+        blocked=set(sync_status.get('blocked',[]))
+        missing=sum(1 for key,fp in expected.items() if key not in blocked and
+                    (cloud.get(key,{}).get('fp')!=fp or not cloud.get(key,{}).get('file')))
+        report['unverified_chats']=missing
+        if missing:
+            report['failed']=max(report['failed'],missing)
+            stats.setdefault('reason','conflict')
+            stats['audit_failed']=1
+    if ctx.get('run') and (profile.get('sources') is None or 'ai' in profile['sources']):
+        try:dr.inspect(items,sync_status['fleet'],stats)
+        except (OSError,ValueError,sqlite3.Error):stats['audit_failed']=1
     from .notebook_mirror import cycle
     try:report['notebook']=cycle(profile,send,stats)
     except Exception as exc:

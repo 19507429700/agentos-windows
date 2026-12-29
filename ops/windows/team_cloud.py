@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ops'))
 from team_portal.member_sync import SITE, OPTIONS, EnrollmentError, enroll, protect, validate, main as sync_main
-from team_portal.sync_client import request, linked_path, files_in
+from team_portal.sync_client import request, linked_path, files_in, FeishuCodeError
 
 
 class SetupError(Exception):
@@ -126,7 +126,7 @@ def migrate(state, api, task, code=getpass.getpass):
             api('/api/feishu/send-code',{})
             pin=code('请输入本人手机飞书收到的 8 位验证码（不显示）: ').strip()
             if len(pin)!=8 or not pin.isdigit():
-                raise SetupError('验证码格式无效。未停用本机接收端。')
+                raise SetupError('请填写手机飞书收到的 8 位数字验证码。本次仅飞书机器人迁移未完成，未停用本机接收端。已配置的普通同步、云端复盘和本地回传保持不变。')
             api('/api/feishu/verify',{'code':pin})
     checked=api('/api/feishu/config')
     if not checked.get('verified') or not checked.get('enabled') or any(checked[k]!=cfg[k] for k in ('app_id','open_id')):
@@ -246,7 +246,7 @@ if __name__=='__main__':
     else:
         try:
             wizard()
-        except (SetupError, EnrollmentError) as e:
+        except (SetupError, EnrollmentError, FeishuCodeError) as e:
             raise SystemExit(str(e))
         except (EOFError,KeyboardInterrupt):
             raise SystemExit('已结束交互。已经启用的同步保持不变。')

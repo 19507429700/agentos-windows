@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import time
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request,build_opener,ProxyHandler,HTTPRedirectHandler
@@ -30,6 +31,58 @@ class SyncBusy(RuntimeError): pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
+class FeishuCodeError(RuntimeError):
+    """Only locally written hints may reach the interactive setup terminal."""
+
+
+_CODE_STAGES = {'/api/feishu/send-code': '发送飞书验证码', '/api/feishu/verify': '核对飞书验证码'}
+# Match the portal's error text exactly, never echo upstream data or infer quota from HTTP 502.
+_CODE_HINTS = {
+    ('/api/feishu/send-code', 502): {
+        '飞书企业月额度已用完': '飞书企业月额度已用完（99991403）。请等待额度恢复，无需重装。',
+        '飞书接口未接受请求，请检查应用权限、可用范围及接收身份':
+            '请核对应用权限、可用范围、本人 Open ID 以及 App ID 和 App Secret 是否匹配。',
+        '飞书未接受请求': '请核对飞书应用权限、可用范围及应用密钥。',
+        '飞书连接失败，发送结果待确认': '飞书连接失败，发送结果待确认。请先检查手机飞书和网络。',
+        '无法取得飞书应用访问凭据': '请核对飞书应用的 App ID 和 App Secret 是否匹配。',
+        '无法解密机器人凭据，请检查服务器密钥备份': '请联系管理员核对服务器密钥备份。',
+    },
+    ('/api/feishu/send-code', 400): {
+        '请先保存并启用自己的机器人配置': '请在网站「飞书通知」保存并启用本人机器人配置。',
+        '请等待一分钟再发送验证码': '请先查看手机飞书，至少等待一分钟。',
+    },
+    ('/api/feishu/verify', 400): {
+        '验证码已失效，请重新发送': '验证码已失效。请在网站「飞书通知」重新申请，10 分钟内完成验证。',
+        '验证码不正确': '验证码不正确。请核对本人手机飞书收到的最新 8 位验证码。',
+        '机器人配置已更改，请重新绑定': '机器人配置已更改。请核对后重新绑定。',
+        '此飞书接收身份已绑定其他网站账号，请联系管理员核对':
+            '此飞书接收身份已绑定其他网站账号，请联系管理员核对。',
+    },
+}
+
+
+def _code_error(path, error=None):
+    reason = None
+    status = None
+    if error is not None:
+        status = error.code
+        try:
+            with error:
+                raw = error.read(2049)
+            data = json.loads(raw) if len(raw) <= 2048 else None
+            if isinstance(data, dict) and isinstance(data.get('error'), str):
+                reason = data['error']
+        except (OSError, ValueError, RecursionError, HTTPException):
+            pass
+    hint = _CODE_HINTS.get((path, status), {}).get(reason)
+    if not hint:
+        hint = '结果待确认，请在网站「飞书通知」核对绑定状态，必要时联系管理员检查服务连接。'
+    stage = _CODE_STAGES[path] + (f'（HTTP {status}）' if status is not None else '')
+    return FeishuCodeError(stage + '未完成。' + hint + '请勿反复发送验证码。'
+                           '本次仅飞书机器人迁移未完成，未停用本机接收端。'
+                           '已配置的普通同步、云端复盘和本地回传保持不变。')
+
+
 def request(profile,path,body=None):
     url=profile['url'].rstrip('/');parsed=urlsplit(url)
     if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in ('','/') or not (parsed.scheme=='https' or parsed.scheme=='http' and parsed.hostname=='127.0.0.1'):
@@ -44,7 +97,13 @@ def request(profile,path,body=None):
     try:
         with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=90) as response: return json.load(response)
     except HTTPError as error:
+        if path in _CODE_STAGES:
+            raise _code_error(path, error) from None
         raise RuntimeError('云端接口拒绝请求 HTTP '+str(error.code)) from None
+    except (OSError, ValueError, RecursionError, HTTPException):
+        if path in _CODE_STAGES:
+            raise _code_error(path) from None
+        raise
 
 def linked_path(path):
     # Also reject Windows junctions on Python versions earlier than 3.12.

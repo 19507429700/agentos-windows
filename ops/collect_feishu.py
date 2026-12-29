@@ -199,6 +199,16 @@ class CollectionPaused(Exception):
     """Stop the whole collector, including nested readers that catch FeishuError."""
 
 
+# The OS still wakes every 10 minutes. Only this collector is throttled.
+HOUR = 3600
+EVENT_INTERVAL = HOUR
+ACTIVE_INTERVAL = 2 * HOUR
+IDLE_INTERVAL = 6 * HOUR
+COLD_CHAT_INTERVAL = 4 * HOUR
+CALENDAR_INTERVAL = 4 * HOUR
+LOCAL_MONTHLY_LIMIT = 18_000  # conservative request attempts, not the enterprise's bill
+
+
 def quota_month():
     from datetime import timezone
     return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m")
@@ -232,8 +242,9 @@ def save_usage(usage):
 
 
 class Meter:
-    def __init__(self, usage):
+    def __init__(self, usage, checkpoint=None):
         self.usage = usage
+        self.checkpoint = checkpoint
         self.kind = "chats"
 
     def request(self, fn, *args, **kwargs):
@@ -242,6 +253,9 @@ class Meter:
         counts = self.usage.setdefault("by_kind", {})
         counts[self.kind] = counts.get(self.kind, 0) + 1
         self.usage["calls"] = self.usage.get("calls", 0) + 1
+        # Charge before I/O. An OS timeout must not make the next run forget requests.
+        if self.checkpoint:
+            self.checkpoint(self.usage)
         try:
             result = fn(*args, **kwargs)
         except fu.FeishuError as exc:
@@ -299,7 +313,8 @@ def portal_budget(usage, poll):
         if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}",profile["upstream_host"]):raise BudgetWait()
         headers["Host"]=profile["upstream_host"]
     app_id=fu.app_credentials()[0]
-    payload=dict(app_id=app_id,poll=poll,want=96 if usage.get("yielded") else 48)
+    remaining = LOCAL_MONTHLY_LIMIT - usage.get("calls", 0)
+    payload = dict(app_id=app_id, poll=poll, want=min(remaining, 96 if usage.get("yielded") else 48))
     req=Request(url+"/api/sync/feishu-budget",json.dumps(payload).encode(),headers)
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=8) as response:
         data=json.loads(response.read(8192))
@@ -308,29 +323,50 @@ def portal_budget(usage, poll):
     return data
 
 
-def schedule(usage,now,retry):
-    # Idle rounds only poll AgentOS for coalesced events, never the Feishu API.
-    elapsed=now-usage.get("last_ok",0)
-    idle=not retry and 0<=elapsed<min(10800,1800*2**min(3,usage.get("idle_rounds",0)))
+def schedule(usage, now, retry):
+    remaining = LOCAL_MONTHLY_LIMIT - usage.get("calls", 0)
+    if remaining <= 0:
+        raise BudgetWait()  # never reserve enterprise budget for an exhausted device
+
+    previous = usage.get("last_attempt", usage.get("last_ok"))
+    pending = usage.get("incomplete") or usage.get("yielded")
+    gap = ACTIVE_INTERVAL if pending else EVENT_INTERVAL
+    if not retry and previous is not None and 0 <= now - previous < gap:
+        return None  # no event poll, reservation or Feishu request
+
+    interval = min(IDLE_INTERVAL, ACTIVE_INTERVAL * 2 ** min(2, usage.get("idle_rounds", 0)))
+    last_ok = usage.get("last_ok")
+    idle = not retry and not pending and last_ok is not None and 0 <= now - last_ok < interval
+
+    def changes(grant):
+        return {k: v for k, v in grant.get("events", {}).items()
+                if v > usage.get("seen", {}).get(k, 0)}
+
     try:
-        grant=portal_budget(usage,idle)
-        if grant.get("blocked"):raise CollectionPaused()
-        if not grant and usage.get("coordinated"):raise BudgetWait()
-        dirty={k:v for k,v in grant.get("events",{}).items() if v>usage.get("seen",{}).get(k,0)}
+        grant = portal_budget(usage, idle)
+        if not grant and usage.get("coordinated"):
+            raise BudgetWait()
+        if grant:
+            usage["coordinated"] = True
+        if grant.get("blocked"):
+            raise CollectionPaused()
         if idle:
-            if not dirty:return None
-            grant=portal_budget(usage,False)
-            if not grant:raise BudgetWait()
-            if grant.get("blocked"):raise CollectionPaused()
-        if grant:usage["coordinated"]=True
-    except (BudgetWait,CollectionPaused):raise
+            if not changes(grant):
+                return None
+            grant = portal_budget(usage, False)
+            if not grant:
+                raise BudgetWait()
+            if grant.get("blocked"):
+                raise CollectionPaused()
+        allowance = min(int(grant.get("allow", 96)), 96, remaining)
+        if allowance <= 0:
+            raise BudgetWait()
+        return allowance, changes(grant)
+    except (BudgetWait, CollectionPaused):
+        raise
     except Exception:
         log.warning("暂时无法向 AgentOS 申请采集预算，本轮不访问飞书。")
         raise BudgetWait() from None
-    # Standalone installations have a separate ceiling, not an enterprise counter.
-    allowance=min(int(grant.get("allow",96)),18000-usage.get("calls",0))
-    if allowance<=0:raise BudgetWait()
-    return allowance,dirty
 
 
 def main(argv=None):
@@ -359,34 +395,41 @@ def locked_main(argv: list[str] | None = None) -> int:
         log.warning("99991403 飞书本月额度已耗尽，已暂停后台采集，本轮请求 0 次。下月自动恢复。")
         return 1  # keep the existing failure latch; do not announce a false recovery
     before = usage.get("calls", 0)
-    st = load_state()
+    meter = None
+    now = time.time()
     try:
-        now=time.time()
-        grant=schedule(usage,now,args==["--retry-quota"])
+        grant = schedule(usage, now, args == ["--retry-quota"])
         if not grant:
-            log.info("暂无新事件，尚未到补查时间。本轮飞书请求 0 次。")
+            if usage.get("incomplete") or usage.get("yielded"):
+                log.warning("上轮采集未完成，正在等待补查。本轮飞书请求 0 次。")
+                return 1  # do not announce a successful recovery on a skipped round
+            log.info("暂无新事件或尚未到补查时间。本轮飞书请求 0 次。")
             return 0
-        meter=Meter(usage)
-        meter.left,dirty=grant
-        meter.events=dirty
-        meter.active=False
-        if "docs" in dirty:
-            st["my_docs_at"]=0
-            for doc in st.get("docs",{}).values():doc.pop("checked",None)
-        result = collect_round(st, meter)
-        if result==0:
-            usage.update(last_ok=now,idle_rounds=0 if dirty or meter.active else min(3,usage.get("idle_rounds",0)+1),yielded=False)
-            usage.setdefault("seen",{}).update(dirty)
+
+        usage.update(last_attempt=now, incomplete=True)
+        save_usage(usage)
+        meter = Meter(usage, checkpoint=save_usage)
+        meter.left, dirty = grant
+        meter.events = dirty
+        meter.active = False
+        result = collect_round(load_state(), meter)
         if result == 0:
+            usage.update(last_ok=now, idle_rounds=0 if dirty or meter.active else
+                         min(2, usage.get("idle_rounds", 0) + 1), yielded=False, incomplete=False)
+            usage.setdefault("seen", {}).update(dirty)
             usage.pop("blocked", None)
         return result
     except BudgetWait:
-        usage.update(yielded=True,last_ok=0)
-        log.warning("本轮预算不足或预算服务不可用。保留采集进度，等待下次调度。")
+        usage.update(last_attempt=now, incomplete=True)
+        if meter is not None:
+            usage["yielded"] = True
+        if usage.get("calls", 0) >= LOCAL_MONTHLY_LIMIT:
+            log.warning("本机本月飞书后台采集已达保护上限，下月恢复。")
+        else:
+            log.warning("预算不足或预算服务暂不可用，保留进度，至少两小时后再试。")
         return 1
     except CollectionPaused:
         usage["blocked"] = True
-        save_usage(usage)
         log.error("99991403 飞书月额度耗尽。后台采集已暂停，下月自动恢复。已归档资料保留。")
         return 1
     finally:
@@ -415,8 +458,10 @@ def collect_round(st, meter):
     targets.sort(key=lambda item:st["chats"].get(item[0],{}).get("polled",0))
     for chat_id, title, kind in targets:
         prior = st["chats"].get(chat_id, {})
-        delay=3600 if prior.get("idle",0)>=3 else 0
-        if "chats" in getattr(meter,"events",{}) or chat_id in st.get("active_p2p",[]):delay=0
+        # A bot event is not evidence that every dormant group has changed.
+        delay = COLD_CHAT_INTERVAL if prior.get("idle", 0) >= 3 else 0
+        if chat_id in st.get("active_p2p", []):
+            delay = 0
         if 0 <= time.time() - prior.get("polled", 0) < delay:
             continue
         try:
@@ -430,11 +475,12 @@ def collect_round(st, meter):
             log.error("%s采集失败，详见本机接口状态", kind)
         finally:
             save_state(st)
-    for name, step in (("文档", lambda: collect_docs(st, raw_dir, http=http, fetch=meter.image)), ("妙记", lambda: collect_minutes(st, raw_dir, http=http, fetch=meter.text)),
+    for name, step in (("文档", lambda: collect_docs(st, raw_dir, http=http, fetch=meter.image,
+                                                         changed="docs" in getattr(meter, "events", {}))), ("妙记", lambda: collect_minutes(st, raw_dir, http=http, fetch=meter.text)),
                        ("日程", lambda: collect_calendar(raw_dir, http=http))):
         try:
             meter.kind = {"文档": "docs", "妙记": "minutes", "日程": "calendar"}[name]
-            if name == "日程" and st.get("calendar_checked") and 0 <= time.time() - st.get("calendar_checked", 0) < 3600:
+            if name == "日程" and st.get("calendar_checked") and 0 <= time.time() - st.get("calendar_checked", 0) < CALENDAR_INTERVAL:
                 continue
             n = step()
             if name == "日程":
@@ -455,7 +501,7 @@ def collect_round(st, meter):
 
 DOC_LINK_RE = re.compile(r"https?://[\w.-]*(?:feishu\.cn|larksuite\.com)/(wiki|docx|sheets|base)/([A-Za-z0-9]{20,})")
 LINK_KIND = {"wiki": "wiki", "docx": "docx", "sheets": "sheet", "base": "bitable"}
-DOC_RECHECK_SEC = 3600  # 每小时批量比较元数据，未变化的每日核对一次版本
+DOC_RECHECK_SEC = 4 * HOUR  # 批量比较元数据，有文档事件时也保留两小时缓存
 DOC_FAIL_RETRY_SEC = 86400   # 读不了的（没权限、类型不支持）一天后再试
 
 
@@ -467,7 +513,7 @@ def why_unreadable(err: str) -> str:
         if any(c in err.lower() for c in codes):
             return text
     return "读取失败"
-DOC_LIST_EVERY_SEC = 7200  # 两小时发现新文档；聊天里的新链接仍可提前发现
+DOC_LIST_EVERY_SEC = 6 * HOUR  # 聊天中的新链接仍可直接发现
 DOC_TIME_BUDGET_SEC = 240    # 每轮最多花 4 分钟读文档，剩下的下一轮接着读（整个采集任务 8 分钟超时）
 DOC_FMT = 2                  # 存法的版本：2 = 按块读、表格保留、图片下载。旧版存的会按新存法重读一次
 SAVED_PREFIXES = ("文档-", "妙记-", "表格-", "多维表格-")
@@ -501,7 +547,7 @@ def find_doc_links(raw_dir: Path) -> dict[str, str]:
 
 
 def refresh_my_docs(st: dict, http=fu.http_json, now: float | None = None) -> str:
-    """每 10 分钟列一次「我的云盘」「我的文档库」，结果存在 st["my_docs"]。返回出错说明（没有就是空串）。"""
+    """按缓存间隔列出「我的云盘」「我的文档库」，结果存在 st["my_docs"]。返回出错说明（没有就是空串）。"""
     now = time.time() if now is None else now
     if now - st.get("my_docs_at", 0) < DOC_LIST_EVERY_SEC:
         return ""
@@ -676,11 +722,12 @@ def _metadata(due, docs, http):
     return result
 
 
-def _due_documents(targets, docs, now):
+def _due_documents(targets, docs, now, changed=False):
+    recheck = ACTIVE_INTERVAL if changed else DOC_RECHECK_SEC
     for token, it in targets.items():
         d = docs.get(token, {})
         if d.get("fmt") == DOC_FMT:
-            wait = DOC_FAIL_RETRY_SEC if d.get("error") else DOC_RECHECK_SEC
+            wait = DOC_FAIL_RETRY_SEC if d.get("error") else recheck
             if (d.get("checked") and 0 <= now - d["checked"] < wait
                     and not str(d.get("error", "")).startswith("99991403")):
                 continue
@@ -688,7 +735,7 @@ def _due_documents(targets, docs, now):
 
 
 def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None = None, fetch=None,
-                 budget_sec: float = DOC_TIME_BUDGET_SEC) -> str:
+                 budget_sec: float = DOC_TIME_BUDGET_SEC, changed: bool = False) -> str:
     """把云文档存成 raw/feishu/<日期>/文档-|表格-|多维表格-<标题>-<ID后6位>.md，图片存在同名「-图片」文件夹。
     来源：聊天和邮件里出现过的链接 + 我的云盘 + 我的文档库 + 文档里内嵌的表格。改过就另存一份新版本。"""
     now = time.time() if now is None else now
@@ -709,7 +756,7 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
     for tok, k in (st.get("doc_embedded") or {}).items():
         targets.setdefault(tok, {"kind": k})
     saved = skipped = images = later = 0
-    due = sorted(_due_documents(targets, docs, now),
+    due = sorted(_due_documents(targets, docs, now, changed),
                  key=lambda pair: docs.get(pair[0], {}).get("checked", 0))
     metadata = _metadata(due, docs, http) if due and time.monotonic() - started <= budget_sec else {}
     examined = 0
@@ -754,7 +801,7 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
                 d["fingerprint"] = fingerprint
             else:
                 d.pop("fingerprint", None)
-        except CollectionPaused:
+        except (CollectionPaused, BudgetWait):
             docs[token] = before
             raise
         except fu.FeishuError as e:
@@ -776,7 +823,7 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
 # ---------- 妙记：聊天和邮件里出现过链接的妙记，存文字记录 ----------
 
 MINUTES_LINK_RE = re.compile(r"https?://[\w.-]*(?:feishu\.cn|larksuite\.com)/minutes/([A-Za-z0-9]{16,})")
-MINUTES_NOT_READY = "2091003"  # 还在转写：下一轮（10 分钟后）再试，不等一天
+MINUTES_NOT_READY = "2091003"  # 还在转写：下一轮采集再试，不等一天
 
 
 def collect_minutes(st: dict, raw_dir: Path, http=fu.http_json, fetch=fu.http_text, now: float | None = None) -> str:
@@ -784,7 +831,11 @@ def collect_minutes(st: dict, raw_dir: Path, http=fu.http_json, fetch=fu.http_te
     now = time.time() if now is None else now
     mins = st.setdefault("minutes", {})
     saved = skipped = 0
+    attempted = set()
     for token, src in scan_links(raw_dir, MINUTES_LINK_RE):
+        if token in attempted:
+            continue  # the same pending transcript may be linked in many conversations
+        attempted.add(token)
         m = mins.setdefault(token, {})
         wait = 0 if m.get("error", "").startswith(MINUTES_NOT_READY) else DOC_FAIL_RETRY_SEC
         if m.get("saved") or (now - m.get("checked", 0) < wait and not str(m.get("error", "")).startswith("99991403")):

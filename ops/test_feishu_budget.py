@@ -80,10 +80,10 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(len(batches), 4)
             stamps[tokens[10]] = "101"
             del stamps[tokens[3]]
-            c.collect_docs(st, self.root, now=now+3600)
+            c.collect_docs(st, self.root, now=now+c.DOC_RECHECK_SEC)
             self.assertEqual(read.call_args_list[0].args[2], tokens[10])
             self.assertEqual(read.call_count, 1)
-            c.collect_docs(st, self.root, now=now+22000)
+            c.collect_docs(st, self.root, now=now+2*c.DOC_RECHECK_SEC)
             self.assertEqual(read.call_count, 2)
             self.assertEqual(read.call_args_list[1].args[2], tokens[3])
 
@@ -117,7 +117,7 @@ class CollectorTests(unittest.TestCase):
                 c.collect_round(st,c.Meter({}))
                 chat.assert_not_called()
                 calendar.assert_not_called()
-            with patch.object(c.time,"time",return_value=1800003600):
+            with patch.object(c.time,"time",return_value=1800000000+c.COLD_CHAT_INTERVAL):
                 c.collect_round(st,c.Meter({}))
                 self.assertEqual(st["chats"]["a"]["idle"],0)
                 calendar.assert_called_once()

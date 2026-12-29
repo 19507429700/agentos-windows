@@ -1,6 +1,6 @@
 # Windows 成员接入与更新
 
-客户端 3.2.5，无需另升网站。[打开团队工作台](https://team.bitflows.cn/)。以下操作都在自己的电脑上完成，无需登录服务器或加入专用网络。
+客户端 3.2.6，无需另升网站。[打开团队工作台](https://team.bitflows.cn/)。以下操作都在自己的电脑上完成，无需登录服务器或加入专用网络。
 
 | 你的情况 | 需要做什么 |
 | --- | --- |
@@ -48,6 +48,21 @@ git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no
 ```powershell
 & "$env:USERPROFILE\AgentOS\Team-Update.cmd"
 ```
+
+个人画像、复盘和项目笔记可保留在原位。新版显示 UPDATE OK 表示本机已包含团队版本。更新不会自动开启复盘、备份或飞书。
+
+<details>
+<summary>旧版提示「请先处理本地未提交的改动」时展开</summary>
+
+仅当本机变更只有 spaces/me/kb 内个人笔记或其备份提交时，使用下面的一次性更新命令。遇到程序改动、暂存内容或合并冲突请保留原文件，不要强制覆盖。
+
+在本机 Windows PowerShell 执行。-C 指定安装目录，pull 从团队仓库下载并合并程序。--no-rebase --no-edit 沿用合并历史和默认说明，--no-autostash 不自动收起本地改动，不会推送本机笔记。成功后仍使用原来的 Team-Update 入口。
+
+~~~powershell
+git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no-edit --no-autostash https://github.com/19507429700/agentos-windows.git main
+~~~
+
+</details>
 
 ## 检查同步结果
 

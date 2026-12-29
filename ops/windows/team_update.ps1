@@ -1,9 +1,41 @@
 ﻿# Fetch retries never repeat the merge. No global network or proxy changes.
+[CmdletBinding()]
+param([string]$InstallDir)
+if (!$PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir = Join-Path $PSScriptRoot '..\..' }
 $ErrorActionPreference='Stop'
-Set-Location -LiteralPath (Join-Path $PSScriptRoot '..\..')
-if(!(Test-Path -LiteralPath '.git')){throw '未找到本机 Git 安装目录。'}
-$changes=git status --porcelain --untracked-files=no
-if($LASTEXITCODE -or $changes){throw '请先处理本地未提交的改动或合并冲突，本次没有更新。'}
+Set-Location -LiteralPath $InstallDir
+if(!(Test-Path -LiteralPath '.git') -or !(Test-Path -LiteralPath 'ops\windows\team_update.ps1' -PathType Leaf)){
+    throw '未找到 Windows 团队版安装目录，请核对 AgentOS 文件夹。'
+}
+
+# Use Git pathspecs instead of parsing localized filenames or quoted Git output.
+function Assert-AgentOSNotesOnly {
+    param([string[]]$Revisions = @())
+    $exclude = ':(top,glob,exclude)spaces/me/kb/**/*.[mM][dD]'
+    git diff --quiet --no-ext-diff --ignore-submodules=none @Revisions -- . $exclude
+    if ($LASTEXITCODE -ne 0) {throw '发现笔记以外的改动或无法核对差异，已停止更新。'}
+    $files = @(git diff --raw --no-renames --no-ext-diff @Revisions -- spaces/me/kb)
+    if ($LASTEXITCODE -ne 0) {throw '无法核对个人笔记，未合并更新。'}
+    foreach ($item in $files) {
+        if ($item -notmatch '^:(?:100644|000000) 100644 ') {
+            throw '个人知识库中有删除、链接或文件类型变化，请先核对。'
+        }
+    }
+}
+function Assert-AgentOSUpdateReady {
+    $gitDir=git rev-parse --git-dir
+    if ($LASTEXITCODE -ne 0 -or !$gitDir) {throw '无法读取 Git 安装信息。'}
+    foreach ($marker in 'MERGE_HEAD','MERGE_AUTOSTASH','rebase-merge','rebase-apply','REBASE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','sequencer') {
+        if (Test-Path -LiteralPath (Join-Path $gitDir $marker)) {throw '还有未完成的 Git 操作，请保留现场，未合并更新。'}
+    }
+    git diff --cached --quiet --no-ext-diff --ignore-submodules=none HEAD --
+    if ($LASTEXITCODE -ne 0) {throw '发现已暂存的改动或合并冲突，未合并更新。'}
+    Assert-AgentOSNotesOnly
+}
+
+$startHead=git rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0 -or !$startHead) {throw '无法核对本机版本。'}
+Assert-AgentOSUpdateReady
 $source='https://github.com/19507429700/agentos-windows.git'
 $net=@('-c','http.lowSpeedLimit=100','-c','http.lowSpeedTime=30')
 $target=$null
@@ -31,6 +63,23 @@ if(!$target){
     if($LASTEXITCODE -or $target -ne $pin){throw '镜像与指定版本不符，不合并。'}
 }
 if($target -notmatch '^[0-9a-f]{40}$'){throw '版本格式不正确。'}
-git merge --no-edit --no-autostash $target
+# Compare just the team's changes to the common ancestor. Personal backup
+# commits can diverge from the team branch without changing any program files.
+$bases = @(git merge-base --all $startHead $target)
+if ($LASTEXITCODE -ne 0 -or $bases.Count -ne 1) {throw '无法确定唯一共同版本，未合并更新。'}
+$ancestor=$bases[0]
+git diff --quiet --no-ext-diff --no-renames $ancestor $target -- ':(top,icase)spaces/me/kb' ':(top,icase)spaces/me/raw'
+if ($LASTEXITCODE -eq 1) {throw '本次团队更新会更改个人知识库或采集原文，已停止。请保留原文件并联系管理员。'}
+if ($LASTEXITCODE -ne 0) {throw '无法核对知识库改动，未合并更新。'}
+if ($ancestor -ne $startHead -and $ancestor -ne $target) {
+    Assert-AgentOSNotesOnly -Revisions @($ancestor,$startHead)
+}
+# A scheduled backup may have run while fetching.
+Assert-AgentOSUpdateReady
+$current=git rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0 -or $current -ne $startHead) {throw '获取更新期间本机版本有变化，请重新运行。'}
+git -c user.name=AgentOS -c user.email=agentos@localhost merge --ff --no-edit --no-autostash --no-overwrite-ignore $target
 if($LASTEXITCODE){throw '合并未完成，请保留现场并联系管理员。不会自动覆盖。'}
-Write-Host "已包含版本 $target。已绑定的同步任务下一轮使用更新后的程序。更新不包含授权，核实三项请运行 Team-Cloud.cmd check，补开请本人运行 Team-Cloud.cmd。"
+git merge-base --is-ancestor $target HEAD
+if($LASTEXITCODE){throw '未能核实团队版本，请保留现场。'}
+Write-Host "UPDATE OK  已包含团队版本 $target。下轮同步自动使用新程序，无需重新绑定。"

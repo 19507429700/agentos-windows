@@ -27,6 +27,9 @@ class TeamUpdateTests(unittest.TestCase):
         for key in ("HOME", "USERPROFILE", "USER_PROFILE", "APPDATA", "LOCALAPPDATA",
                     "XDG_CONFIG_HOME", "TMP", "TEMP", "TMPDIR"):
             self.env[key] = str(home)
+        # Windows PowerShell can otherwise create its module cache relative to
+        # the process working directory when running under a synthetic profile.
+        self.env["PSModuleAnalysisCachePath"] = str(home / "ModuleAnalysisCache")
         self.env.update(GIT_CONFIG_GLOBAL=str(home / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                         GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
                         GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
@@ -71,8 +74,8 @@ class TeamUpdateTests(unittest.TestCase):
         head = self.git(self.local, "rev-parse", "HEAD")
         state = self.git(self.local, "status", "--porcelain", "-uall")
         command = (["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
-                    "Bypass", "-File", ENTRY] if WIN else ["bash", ENTRY])
-        result = subprocess.run(command, cwd=self.local, env=self.env, stdin=subprocess.DEVNULL,
+                    "Bypass", "-File", str(self.local / ENTRY)] if WIN else ["bash", ENTRY])
+        result = subprocess.run(command, cwd=self.local.parent if WIN else self.local, env=self.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
         self.assertEqual(result.returncode == 0, accept, result.stdout)
         self.assertEqual(b"UPDATE OK" in result.stdout, accept, result.stdout)

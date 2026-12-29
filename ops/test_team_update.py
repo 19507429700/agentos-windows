@@ -134,6 +134,20 @@ class TeamUpdateTests(unittest.TestCase):
         self.update(False)
         self.assertEqual(marker.read_bytes(), pending)
 
+    def test_ignored_collision_with_diverged_notes(self):
+        self.write(self.local, PROFILE, "个人备份")
+        self.commit(self.local)
+        name = "tools/本地 资料.txt"
+        self.write(self.local, ".git/info/exclude", "/tools/")
+        self.write(self.local, name, "private")
+        self.advance(name)
+        self.update(False)
+
+    def test_untracked_file_collides_with_new_folder(self):
+        self.write(self.local, "tools", "private")
+        self.advance("tools/sample.txt")
+        self.update(False)
+
     def test_up_to_date(self):
         head = self.git(self.local, "rev-parse", "HEAD")
         self.update()

@@ -74,6 +74,37 @@ if ($LASTEXITCODE -ne 0) {throw '无法核对知识库改动，未合并更新�
 if ($ancestor -ne $startHead -and $ancestor -ne $target) {
     Assert-AgentOSNotesOnly -Revisions @($ancestor,$startHead)
 }
+# A diverged Git merge can replace ignored files despite --no-overwrite-ignore.
+# Read NUL-separated UTF-8 paths directly even in a legacy PowerShell console.
+function Assert-AgentOSNewPathsFree {
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo.FileName='git.exe'
+    $proc.StartInfo.Arguments="diff --name-only --no-renames --no-ext-diff --diff-filter=A -z $ancestor $target --"
+    $proc.StartInfo.WorkingDirectory=(Get-Location).Path
+    $proc.StartInfo.UseShellExecute=$false
+    $proc.StartInfo.RedirectStandardOutput=$true
+    $proc.StartInfo.StandardOutputEncoding=[System.Text.UTF8Encoding]::new($false,$true)
+    try {
+        if (!$proc.Start()) {throw '无法检查新增文件。'}
+        $paths=$proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {throw '无法核对团队新增文件。'}
+    } finally { $proc.Dispose() }
+    foreach ($name in $paths.Split([char]0)) {
+        if (!$name) {continue}
+        $path=Join-Path (Get-Location).Path $name
+        if (Test-Path -LiteralPath $path) {throw '团队新增文件与本机已有文件同名，已停止更新，请先核对。'}
+        for ($dir=Split-Path -Parent $path; $dir -and $dir -ne (Get-Location).Path; $dir=Split-Path -Parent $dir) {
+            if (Test-Path -LiteralPath $dir) {
+                $item=Get-Item -Force -LiteralPath $dir
+                if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw '团队新增目录与本机已有文件或链接冲突，已停止更新。'
+                }
+            }
+        }
+    }
+}
+Assert-AgentOSNewPathsFree
 # A scheduled backup may have run while fetching.
 Assert-AgentOSUpdateReady
 $current=git rev-parse --verify 'HEAD^{commit}'

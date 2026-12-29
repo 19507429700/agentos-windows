@@ -19,7 +19,7 @@ def require_terminal():
 def choose():
     for _ in range(3):
         try:
-            answer = input('本人同意移交或接收副本请输入 Y，明确只同步请输入 N（回车不会跳过）：').strip().upper()
+            answer = input('只需确认一次。Y 同意移交或接收笔记副本，N 仅同步普通资料：').strip().upper()
         except (EOFError, KeyboardInterrupt):
             break
         if answer in ('Y', 'YES'):
@@ -143,21 +143,46 @@ def configure(p):
     except Exception as exc:
         print('复盘或回传设置未完成。',str(exc) if isinstance(exc,(ValueError,RuntimeError)) else type(exc).__name__,getattr(exc,'code',''))
         return record('failed')
-    try:
-        nb.configure_backup(root,state)
-    except (EOFError, KeyboardInterrupt):
-        print('已保留备份设置，未新增 GitHub 授权。')
-    except Exception as exc:
-        print('可选 GitHub 备份未确认，复盘设置已保存。', type(exc).__name__)
-        return 'backup_error'
     return 'configured'
 
 
+OPTIONAL = ('documents', 'backup', 'bot')
+
+
+def optional(p, action, migrate_bot):
+    """Run just the requested option on a verified existing binding."""
+    if action == 'documents':
+        if 'feishu' not in p.get('sources', ()):
+            raise RuntimeError('这台电脑的同步范围不含飞书，请先核对归档和绑定。')
+        from .sync_client import configure_documents
+        configure_documents(p)
+    elif action == 'backup':
+        root = nb.home(p)
+        state = root/'state.json'
+        if status(p) != 'configured' or not state.is_file():
+            raise RuntimeError('请先运行 Team-Cloud 完成笔记移交和本地回传。')
+        try:
+            with device_lock(Path(p['state_dir'])):
+                nb.configure_backup(root, state)
+        except Exception as exc:
+            print('GitHub 备份设置未完成，原复盘和回传设置保留。',str(exc) if isinstance(exc,(ValueError,RuntimeError)) else type(exc).__name__)
+            raise SystemExit(3) from None
+    elif action == 'bot':
+        print('将本机飞书 App ID、App Secret 和本人 Open ID 交给团队网站，验证手机后停用本机接收端。')
+        print('启用任务通知和个人模型云端问答，可回复文件并产生费用。共用应用请先协调切换。')
+        print('请先等本机任务完成。桌面工具、个人飞书文档和日历、语音识别及原会话上下文不会迁移。')
+        if input('确认迁移本人机器人请输入 Y，回车取消：').strip().upper() in ('Y','YES'):
+            migrate_bot()
+        else:
+            print('已取消，保留原机器人设置。')
+    else:
+        raise RuntimeError('未知选项，请使用 documents、backup 或 bot。')
+
+
 def finish(result):
-    if result=='backup_error':
-        print('普通同步已请求，复盘设置已保存。请单独核对 GitHub 备份。')
-        raise SystemExit(3)
     if result in ('failed','pending'):
         print('SETUP INCOMPLETE  普通同步已请求。复盘及回传未完成，请重新打开 Team-Cloud。')
         raise SystemExit(2)
     print('SETUP CONFIGURED' if result=='configured' else 'SYNC ONLY', '普通同步需等待网站确认本机完成记录。')
+    tool = 'Team-Cloud.cmd' if sys.platform=='win32' else 'Team-Cloud.command'
+    print(f'已保留飞书和备份设置。按需另行运行 {tool} documents（飞书文档）、{tool} backup（私有备份）或 {tool} bot（机器人迁移）。')

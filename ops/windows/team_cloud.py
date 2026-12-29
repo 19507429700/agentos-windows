@@ -183,7 +183,24 @@ def wizard():
             raise SystemExit(2)
         p=bind(ROOT,home,existing_only=True)
         raise SystemExit(onboarding.inspect(p,snapshot()['scheduler']))
-    back=sys.argv[1:]==['local']
+    action=sys.argv[1] if len(sys.argv)>1 else 'setup'
+    if len(sys.argv)>2 or action not in ('setup','local',*onboarding.OPTIONAL):
+        raise SetupError('请使用 setup、check、documents、backup、bot、local、status 或 pause。')
+    if action in onboarding.OPTIONAL:
+        onboarding.require_terminal()
+        if not (home/'binding.dat').is_file():
+            raise SetupError('请先运行 Team-Cloud 完成本机绑定。')
+        p=bind(ROOT,home,existing_only=True)
+        def api(path,body=None):
+            return request(p,path,body)
+        if action=='bot' and (home/'bridge-cutover.json').exists():
+            agent=api('/api/feishu/agent')
+            if agent['enabled']:
+                check_tools(agent)
+                print('云端飞书问答已开启，保留原配置。')
+                return
+        return onboarding.optional(p,action,lambda: migrate(state,api,tasks))
+    back=action=='local'
     if not back:onboarding.require_terminal()
     print('管理员可见资料分类数量、最近同步时间、同步任务、旧互查及本机飞书任务状态。状态上报不含聊天内容或文件名。')
     p=bind(ROOT,home,existing_only=back)
@@ -202,30 +219,12 @@ def finish_setup(p,home,state,back):
     if back:
         return restore(home,state,api,tasks)
     from team_portal import onboarding
-    from team_portal.sync_client import configure_documents
     result=onboarding.configure(p)
-    if result not in ('pending','failed'):
-        try:configure_documents(p)
-        except EOFError:print('保留飞书文档原设置。')
     tasks('Install')
     retire_sharing(state,tasks)
     print('已请求后台同步。稍后在网站「同步范围」查看最近成功时间。')
     print('已关闭旧 AgentOS 团队互查，保留采集任务和 Tailscale 软件。')
     onboarding.finish(result)
-    if (home/'bridge-cutover.json').exists():
-        agent=api('/api/feishu/agent')
-        if agent['enabled']:
-            check_tools(agent)
-            print('云端飞书问答已开启，保留原配置。')
-            return
-    print('可选：迁移本人的飞书机器人。共用应用请由负责人协调切换。')
-    print('请先等本机任务完成。桌面工具、个人飞书文档/日历、语音识别、旧会话上下文不会迁移。')
-    print('将复用本机 App ID、App Secret、本人 Open ID，按需传给团队网站并验证手机。')
-    print('启用任务通知和个人模型云端单聊，可产生费用。验证后停用本机 AgentOS-Bridge。')
-    if input('迁移请输入 Y，只同步请直接回车：').strip().upper()=='Y':
-        migrate(state,api,tasks)
-    else:
-        print('未迁移飞书机器人，保留前述接入设置。')
 
 
 if __name__=='__main__':

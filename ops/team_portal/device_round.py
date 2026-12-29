@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import Counter
 from contextlib import closing
 
-VERSION='3.2.4'
+VERSION='3.2.5'
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def error(e):
     msg=str(e)

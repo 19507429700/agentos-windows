@@ -75,6 +75,22 @@ class Onboarding(unittest.TestCase):
             with self.assertRaises(SystemExit) as exc:setup.require_terminal()
             self.assertEqual(exc.exception.code,2)
 
+    def test_fresh_archive_without_kb(self):
+        self.kb.rename(self.kb.with_name('not-in-scope'))
+        self.assertEqual(self.wizard('Y'),'configured')
+        self.assertEqual(self.archive,{})
+        self.assertEqual(self.ops,['stage','activate'])
+        self.assertFalse(self.kb.exists())
+
+    def test_missing_archive_is_not_a_new_install(self):
+        with self.assertRaises(FileNotFoundError):
+            tr.read(self.root/'absent'/'kb')
+        self.kb.rename(self.kb.with_name('other'))
+        self.kb.write_text('invalid','utf8')
+        with self.assertRaises(ValueError):
+            tr.read(self.kb)
+        self.assertFalse(self.ops)
+
     def test_no_then_reopen(self):
         self.assertEqual(self.wizard('no'),'declined')
         self.assertFalse(self.ops)
@@ -106,13 +122,52 @@ class Onboarding(unittest.TestCase):
         self.stop.assert_called_once()
 
     def test_optional_backup_failure_keeps_sync(self):
-        with patch.object(nb,'private',side_effect=ValueError('fixture')), patch('builtins.input',side_effect=['Y','owner/repo']):
-            result=setup.configure(self.p)
-        self.assertEqual(result,'backup_error')
+        self.assertEqual(self.wizard('Y'),'configured')
+        with patch.object(nb,'private',side_effect=ValueError('fixture')), patch('builtins.input',return_value='owner/repo'):
+            with self.assertRaises(SystemExit) as exc:
+                setup.optional(self.p,'backup',self.fail_unexpected_bot)
+        self.assertEqual(exc.exception.code,3)
         self.assertEqual(setup.status(self.p),'configured')
         self.assertEqual(self.ops,['stage','activate'])
-        with self.assertRaises(SystemExit) as exc:setup.finish(result)
-        self.assertEqual(exc.exception.code,3)
+
+    def fail_unexpected_bot(self):
+        raise AssertionError('unexpected migration')
+
+    def test_standard_setup_asks_once_then_no_prompts(self):
+        with patch('builtins.input',return_value='YES') as prompt, patch.object(nb,'configure_backup') as backup:
+            self.assertEqual(setup.configure(self.p),'configured')
+            prompt.assert_called_once()
+            prompt.reset_mock()
+            self.assertEqual(setup.configure(self.p),'configured')
+            prompt.assert_not_called()
+            backup.assert_not_called()
+        self.assertEqual(self.ops,['stage','activate'])
+
+    def test_extra_options_require_correct_scope(self):
+        with patch('builtins.input') as prompt:
+            for action in ('documents','backup','unknown'):
+                with self.assertRaises(RuntimeError):
+                    setup.optional(dict(self.p,sources=['ai']),action,self.fail_unexpected_bot)
+            prompt.assert_not_called()
+        with patch('builtins.input',return_value=''):
+            setup.optional(self.p,'bot',self.fail_unexpected_bot)
+        self.assertFalse(self.ops)
+
+    def test_documents_choice_is_separate_and_kept_on_rerun(self):
+        from team_portal.sync_client import include_documents
+        p=dict(self.p,sources=['feishu'])
+        state=Path(p['state_dir'])
+        def configure(answer, expected):
+            with patch('builtins.input',return_value=answer):
+                setup.optional(p,'documents',self.fail_unexpected_bot)
+            self.assertEqual(include_documents(p,state),expected)
+        configure('yes',True)
+        configure('',True)
+        with patch('builtins.input',return_value='Y') as prompt:
+            self.assertEqual(setup.configure(p),'configured')
+            prompt.assert_called_once()
+        self.assertTrue(include_documents(p,state))
+        configure('NO',False)
 
     def test_pause_sync(self):
         self.sync['enabled']=False

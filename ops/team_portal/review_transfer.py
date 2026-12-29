@@ -9,6 +9,15 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 
 def read(root):
+    # A new installation can have an archive before the first local daily review.
+    try:
+        info=root.lstat()
+    except FileNotFoundError:
+        if root.name=='kb' and (root.parent/'raw').is_dir():
+            return {}
+        raise
+    if not stat.S_ISDIR(info.st_mode) or getattr(info,'st_file_attributes',0)&1024:
+        raise ValueError('知识库必须是本机目录，不能为链接')
     files={}
     for name in ['profile.md','decisions.md','people','projects','daily']:
         node=root/name

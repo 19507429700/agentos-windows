@@ -2,15 +2,15 @@
 
 [打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 
-**[3.2.2 单行更新、补开复盘和回传、AI 代办与验收](docs/member-setup.md)**
+**[客户端 3.2.5｜单行接入、补开复盘和回传、AI 带装与验收](docs/member-setup.md)**
 
 只用网页直接登录。需要自动同步电脑上的聊天时，在原安装目录操作。
 
 | 场景 | 操作 |
 | --- | --- |
-| 已安装，首次接入 | 先运行 `Team-Update.cmd`，再运行 `Team-Cloud.cmd`。没有入口请看[旧版接入命令](docs/team-cloud.md#首次接入) |
-| 日常更新 | 只运行 `Team-Update.cmd` |
-| 首次开启复盘或调整接入选项 | 更新后运行 `Team-Cloud.cmd` |
+| 已安装，首次接入或补开复盘和回传 | 按[单行接入指南](docs/member-setup.md)更新并打开 `Team-Cloud.cmd`。本人在复盘提示输入一次 `Y` 或 `YES` 同意，`N` 仅同步 |
+| 已接入，日常更新 | 只运行 `Team-Update.cmd`，不重复接入 |
+| 选配飞书文档、GitHub 私有备份或迁移机器人 | 保留原设置无需操作。更改时只运行[对应命令](docs/member-setup.md#单独选配) |
 | 新电脑需要本机采集 | 查看[Windows 安装指南](docs/deploy-windows.md) |
 
 ## 仅供维护本机独立版

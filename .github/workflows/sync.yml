@@ -1,7 +1,7 @@
 name: Member sync regression
 on:
   push:
-    branches: [qa-feishu-324]
+    branches: [qa-feishu-324, qa-setup-325]
 permissions:
   contents: read
 jobs:

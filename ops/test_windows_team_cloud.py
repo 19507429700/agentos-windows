@@ -6,6 +6,9 @@ import tempfile
 from unittest import TestCase, mock
 sys.path.insert(0,str(Path(__file__).parent/'windows'))
 import team_cloud as t
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
+from team_portal import onboarding, notebook_mirror as nb, sync_client
 from io import BytesIO
 from urllib.error import HTTPError
 from team_portal.member_sync import explain_http
@@ -158,3 +161,163 @@ class Transfer(TestCase):
         chat.write_text('hello again',encoding='utf8')
         self.assertEqual(run(profile,send)['uploaded'],1)
         self.assertEqual(uploaded[-1],'conversation:codex:0123456789abcdef')
+
+
+class TeamCloudEntry(TestCase):
+    """Run the actual command dispatcher and consent flow with a private fixture."""
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        use = stack.enter_context
+        self.root = Path(use(tempfile.TemporaryDirectory())).resolve()
+        raw = self.root/'spaces/me/raw'
+        (raw/'ai').mkdir(parents=True)
+        (raw/'feishu').mkdir()
+        (raw.parent/'kb').mkdir()
+        self.home = self.root/'AgentOS-TeamSync'
+        self.home.mkdir()
+        p = dict(user_id='member', expected_instance='demo', device='win_'+'e'*24,
+                 sources=['ai','feishu'], roots={'raw':str(raw)}, state_dir=str(self.home))
+        self.mirror = nb.home(p)
+        self.state = self.mirror/'state.json'
+        self.output = use(redirect_stdout(StringIO()))
+        self.ask = use(mock.patch('builtins.input', side_effect=[]))
+        use(mock.patch.object(onboarding, 'require_terminal'))
+        self.cloud = dict(imported=None, enabled=False, updated=None, count=0)
+        self.routes = {'/api/storage/health':{'instance':'demo'},
+                  '/api/me':{'user':{'id':'member','role':'member'}},
+                  '/api/sync/status':{'enabled':True}, '/api/personal-review':self.cloud,
+                  '/api/model':{'has_key':True}}
+
+        def request(profile, path, body=None):
+            self.assertEqual(profile['user_id'], 'member')
+            self.assertIsNone(body)
+            self.assertIn(path, self.routes)
+            return self.routes[path]
+
+        self.api = mock.Mock(side_effect=request)
+        use(mock.patch.object(onboarding, 'request', self.api))
+        self.handoff = use(mock.patch.object(onboarding.tr, 'migrate', return_value=True))
+        use(mock.patch.object(onboarding.tr, 'stop_local', side_effect=AssertionError))
+        self.ops = {
+            'documents':use(mock.patch.object(sync_client, 'configure_documents')),
+            'backup':use(mock.patch.object(nb, 'configure_backup')),
+            'bot':use(mock.patch.object(t, 'migrate')),
+        }
+        self.enroll = use(mock.patch.object(t, 'enroll', side_effect=AssertionError))
+        use(mock.patch.object(t, 'request', self.api))
+        use(mock.patch.object(t, 'ROOT', self.root))
+        use(mock.patch.object(Path, 'home', return_value=self.root))
+        use(mock.patch.dict(t.os.environ, LOCALAPPDATA=str(self.root)))
+        use(mock.patch.object(t, 'protect', side_effect=lambda data,*a,**kw:data))
+        use(mock.patch('team_portal.device_status.report', return_value=True))
+        self.tasks = use(mock.patch.object(t, 'tasks'))
+        self.binding = self.home/'binding.dat'
+        p['token'] = 'fixture'
+        self.bound = json.dumps(p).encode()
+        # bind() captures its input defaults at import time. Never read a real terminal.
+        bind = t.bind
+        use(mock.patch.object(t, 'bind', side_effect=lambda *a,**kw:
+                              bind(*a, ask=self.ask, password=self.fail, **kw)))
+
+    def invoke(self, action='setup'):
+        argv = ['team_cloud.py'] + ([] if action=='setup' else [action])
+        with mock.patch.object(sys, 'argv', argv):
+            t.wizard()
+
+    def assert_no_tasks(self):
+        self.tasks.assert_not_called()
+
+    def configured(self):
+        self.binding.write_bytes(self.bound)
+        self.cloud.update(imported=1, enabled=True)
+        self.mirror.mkdir(parents=True)
+        nb.save(self.state, dict(known={}, pushed={}, repo='fixture/keep'))
+
+    def test_setup_preserves_existing_settings_without_prompts_or_bot_lookup(self):
+        self.configured()
+        (self.home/'bridge-cutover.json').touch()
+        before = self.state.read_bytes()
+        self.invoke()
+        self.assertIn('SETUP CONFIGURED', self.output.getvalue())
+        self.ask.assert_not_called()
+        self.assertEqual(self.state.read_bytes(), before)
+        self.handoff.assert_not_called()
+        self.enroll.assert_not_called()
+        for op in self.ops.values():
+            op.assert_not_called()
+
+    def test_setup_only_prompts_for_handoff(self):
+        self.binding.write_bytes(self.bound)
+        self.ask.side_effect = ['Y']
+        self.invoke()
+        self.assertIn('SETUP CONFIGURED', self.output.getvalue())
+        self.ask.assert_called_once()
+        self.handoff.assert_called_once()
+        self.assertTrue(self.state.is_file())
+        for op in self.ops.values():
+            op.assert_not_called()
+
+    def test_sync_only_does_not_ask_about_other_services(self):
+        self.binding.write_bytes(self.bound)
+        self.ask.side_effect = ['N']
+        self.invoke()
+        self.assertIn('SYNC ONLY', self.output.getvalue())
+        self.ask.assert_called_once()
+        self.handoff.assert_not_called()
+        self.assertFalse(self.state.exists())
+        for op in self.ops.values():
+            op.assert_not_called()
+
+    def test_optional_commands_only_run_the_selected_action(self):
+        self.configured()
+        for action, selected in self.ops.items():
+            with self.subTest(action=action):
+                self.ask.side_effect = ['Y'] if action=='bot' else []
+                self.invoke(action)
+                selected.assert_called_once()
+                if action=='backup':
+                    selected.assert_called_with(self.mirror, self.state)
+                for other, op in self.ops.items():
+                    if other != action:
+                        op.assert_not_called()
+                selected.reset_mock()
+                self.assertEqual(self.binding.read_bytes(), self.bound)
+                self.assert_no_tasks()
+        self.ask.assert_called_once()
+        self.handoff.assert_not_called()
+        self.enroll.assert_not_called()
+        self.assertTrue(all(call.args[1] in ('/api/storage/health', '/api/me') for call in self.api.call_args_list))
+
+    def test_unbound_optional_commands_cannot_create_a_binding(self):
+        for action in self.ops:
+            with self.subTest(action=action):
+                with self.assertRaises((t.SetupError, SystemExit)) as raised:
+                    self.invoke(action)
+                if isinstance(raised.exception, SystemExit):
+                    self.assertTrue(raised.exception.code)
+                self.assertFalse(self.binding.exists())
+                self.assert_no_tasks()
+        self.api.assert_not_called()
+        self.ask.assert_not_called()
+        self.enroll.assert_not_called()
+        for op in self.ops.values():
+            op.assert_not_called()
+
+    def test_bot_already_enabled_never_restarts_migration(self):
+        self.configured()
+        (self.home/'bridge-cutover.json').touch()
+        self.routes['/api/feishu/agent'] = dict(
+            enabled=True, capabilities=sorted(t.REQUIRED_TOOLS), processing_receipt=True)
+        self.invoke('bot')
+        self.ask.assert_not_called()
+        self.ops['bot'].assert_not_called()
+        self.assert_no_tasks()
+
+    def test_bot_decline_keeps_existing_settings(self):
+        self.configured()
+        self.ask.side_effect = ['']
+        self.invoke('bot')
+        self.ask.assert_called_once()
+        self.ops['bot'].assert_not_called()
+        self.assert_no_tasks()

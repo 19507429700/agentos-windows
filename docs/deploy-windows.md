@@ -1,4 +1,4 @@
-> 本页用于本机安装。已经安装的成员请按[团队接入与更新指南](team-cloud.md)操作，日常更新无需重装。
+> 本页用于本机安装。已安装的团队成员看[单行接入与更新](member-setup.md)。日常只用 `Team-Update`，无需重装。
 
 # AgentOS 部署指南：Windows
 
@@ -406,7 +406,7 @@ powershell -ExecutionPolicy Bypass -File ops\windows\install.ps1
 
 ### 可选　接入飞书
 
-普通资料同步、云端复盘、本地回传和微信采集都可以跳过本节。**Team-Cloud 已迁移成功的成员无需重做。** 打开网站「设置 → 飞书通知」，看到「已验证本人接收身份」就跳过下面 4 步。页面上方的「连接个人飞书」要等验证后才能点。
+普通资料同步、云端复盘、本地回传和微信采集都可以跳过本节。**已迁移成功的成员无需重做。** 客户端 3.2.5 默认保留原有设置。要迁移本机机器人，请在绑定后按[单独选配](member-setup.md#单独选配)运行 `Team-Cloud.cmd bot`。 打开网站「设置 → 飞书通知」，看到「已验证本人接收身份」就跳过下面 4 步。验证后才能点「飞书云文档 → 连接个人飞书」。
 
 1. **找应用凭据。** 应用管理员或有权限的开发者用本人企业账号登录[飞书开放平台](https://open.feishu.cn/app)，选对应的企业自建应用，进「基础信息 → 凭证与基础信息」查看 App ID 和 App Secret。找不到请联系负责人协助，不要互发密钥、发给 AI 或截图。
 2. **找自己的 Open ID。** 在[飞书 API 调试台](https://open.feishu.cn/api-explorer)选同一应用，找带 `user_id_type` 的接口，在「查询参数」选 `open_id` →「复制 open_id」→ 选本人 →「复制成员 ID」。应以 `ou_` 开头，换应用后会变。[查看飞书图解](https://open.feishu.cn/document/faq/trouble-shooting/how-to-obtain-openid)

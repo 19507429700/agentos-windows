@@ -241,10 +241,15 @@ def configure_documents(profile):
     flag=state/'feishu-docs.enabled'
     current='已开启' if include_documents(profile,state) else '未开启'
     choice=input('同步本人有权上传的飞书文档、表格、妙记和日程到私人小窝（含历史及后续归档）。当前'+current+'，Y 开启，N 停止新增，回车保持：').strip().upper()
-    if choice=='Y':
+    if choice in ('Y','YES'):
         state.mkdir(parents=True,exist_ok=True)
         flag.write_text(profile['user_id'],encoding='utf8')
-    elif choice=='N' and flag.exists():flag.unlink()
+    elif choice in ('N','NO'):
+        if flag.is_file() and flag.read_text('utf8').strip()==str(profile['user_id']):
+            flag.unlink()
+    elif choice:
+        raise RuntimeError('未更改飞书文档设置，请输入 Y 或 N，回车保留。')
+    print('飞书文档同步','已开启' if include_documents(profile,state) else '未开启')
 
 def include_documents(profile,state_dir):
     flag=state_dir/'feishu-docs.enabled'

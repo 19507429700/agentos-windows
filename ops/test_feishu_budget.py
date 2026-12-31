@@ -35,8 +35,13 @@ class CollectorTests(unittest.TestCase):
             n = len(calls)
             self.assertEqual(c.main([]), 1)
             self.assertEqual(len(calls), n)
-            with patch.object(c, "quota_month", return_value="2030-01"):
+            now = c.time.time()
+            with patch.object(c, "quota_month", return_value="2000-01"), \
+                 patch.object(c.time, "time", return_value=now) as clock:
                 self.assertFalse(c.load_usage().get("blocked"))
+                c.main([])
+                self.assertEqual(len(calls), n)
+                clock.return_value += c.ACTIVE_INTERVAL
                 c.main([])
                 self.assertGreater(len(calls), n)
 

@@ -483,10 +483,10 @@ class CollectFeishuTest(unittest.TestCase):
         self.assertIn("正文 v1", (self.raw / "feishu/2026-11-03" / files[0]).read_text())
         self.assertIn("新存 0 份", collect_feishu.collect_docs(self.st, self.raw, http, now=t + 4000))  # 没改过
         rev["n"] = 2
-        self.assertIn("新存 2 份", collect_feishu.collect_docs(self.st, self.raw, http, now=t + 8000))  # 改过：另存
+        self.assertIn("新存 2 份", collect_feishu.collect_docs(self.st, self.raw, http, now=t + collect_feishu.DOC_RECHECK_SEC))  # 改过：另存
         self.assertEqual(len(list((self.raw / "feishu").rglob("文档-*.md"))), 4)
         self.assertIn("permission", self.st["docs"][bad]["error"])
-        self.assertIn("读不了 0 份", collect_feishu.collect_docs(self.st, self.raw, http, now=t + 12000))  # 一天内不重试
+        self.assertIn("读不了 0 份", collect_feishu.collect_docs(self.st, self.raw, http, now=t + collect_feishu.DOC_RECHECK_SEC + 4000))  # 一天内不重试
 
     def test_old_format_docs_reread_once(self):
         tok = "Abcdefghijklmnopqrst12"

@@ -13,7 +13,7 @@ class BudgetFlow(unittest.TestCase):
     def test_event(self):
         grant=dict(allow=45,events={'chats':123},blocked=False,bound=True)
         with patch.object(c,'portal_budget',return_value=grant),patch.object(c,'collect_round',return_value=0) as run:
-            c.save_usage(dict(month=c.quota_month(),last_ok=c.time.time()-3600,calls=0))
+            c.save_usage(dict(month=c.quota_month(),last_ok=c.time.time()-7200,calls=0))
             c.main([])
             self.assertEqual(run.call_args.args[1].events,{'chats':123})
             c.main([])
@@ -55,11 +55,11 @@ class BudgetFlow(unittest.TestCase):
             lease.assert_not_called()
             self.assertEqual(c.load_usage()["seen"], {"docs": 1})
             data["events"]["docs"] = 4
-            clock.return_value = now + 3600
+            clock.return_value = now + 7200
             self.assertEqual(c.main([]), 0)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(c.load_usage()["seen"], {"docs": 4})
-            clock.return_value = now + 7200
+            clock.return_value = now + 14400
             self.assertEqual(c.main([]), 0)
             self.assertEqual(run.call_count, 1)
 
@@ -70,11 +70,11 @@ class BudgetFlow(unittest.TestCase):
              patch.object(c, "collect_round", side_effect=[1, 0]) as run, \
              patch.object(c.time, "time", return_value=now) as clock:
             self.assertEqual(c.main([]), 1)
-            clock.return_value = now + 3600
+            clock.return_value = now + 7200
             self.assertEqual(c.main([]), 1)
             self.assertEqual(lease.call_count, 1)
             self.assertNotIn("seen", c.load_usage())
-            clock.return_value = now + 7200
+            clock.return_value = now + 14400
             self.assertEqual(c.main([]), 0)
             self.assertEqual(run.call_count, 2)
             self.assertEqual(c.load_usage()["seen"], {"chats": 17})
@@ -148,3 +148,139 @@ class BudgetFlow(unittest.TestCase):
             self.assertEqual(c.main([]), 1)
             self.assertEqual(lease.call_count, 1)
             self.assertFalse(c.load_usage().get("yielded"))
+
+    def test_collector_intervals(self):
+        self.assertEqual((c.EVENT_INTERVAL, c.ACTIVE_INTERVAL, c.IDLE_INTERVAL,
+                          c.COLD_CHAT_INTERVAL, c.CALENDAR_INTERVAL),
+                         tuple(h * 3600 for h in (2, 4, 12, 12, 12)))
+        self.assertEqual(c.LOCAL_MONTHLY_LIMIT, 9000)
+
+    def test_day_of_ten_minute_wakes(self):
+        now = 1800000000
+        lookups, reservations = [], []
+        def portal(usage, poll):
+            (lookups if poll else reservations).append((clock.return_value - now) // 3600)
+            return {"bound": True, "allow": 0 if poll else 48, "events": {}}
+        with patch.object(c.time, "time", return_value=now) as clock, \
+             patch.object(c, "portal_budget", side_effect=portal), \
+             patch.object(c, "collect_round", return_value=0) as run:
+            for minute in range(0, 1440, 10):
+                clock.return_value = now + minute * 60
+                self.assertEqual(c.main([]), 0)
+        self.assertEqual(reservations, [0, 8, 20])
+        self.assertEqual(lookups, [2, 4, 6, 10, 12, 14, 16, 18, 22])
+        self.assertEqual(run.call_count, 3)
+
+    def test_month_changes_keep_last_success_events_and_budget_requirement(self):
+        now = 1800000000
+        c.save_usage(dict(month="2000-01", calls=8999, by_kind={"chats": 8999},
+                          coordinated=True, seen={"docs": 15}, last_ok=now, idle_rounds=2))
+        with patch.object(c.time, "time", return_value=now+600) as clock, \
+             patch.object(c, "portal_budget", return_value={}) as lease, \
+             patch.object(c, "collect_round") as run:
+            self.assertEqual(c.main([]), 0)
+            lease.assert_not_called()
+            usage = c.load_usage()
+            self.assertEqual((usage["month"], usage["calls"], usage["by_kind"]), (c.quota_month(), 0, {}))
+            self.assertEqual(usage["seen"], {"docs": 15})
+            self.assertEqual(usage["idle_rounds"], 2)
+            clock.return_value = now + 7200
+            self.assertEqual(c.main([]), 1)
+            self.assertTrue(c.load_usage()["coordinated"])
+            run.assert_not_called()
+
+    def test_budget_reply_missing_allowance_does_not_spend_or_ack(self):
+        for bad in ({"bound": True}, {"allow": True}, {"allow": -1}, {"allow": 0}, {"allow": "oops"}):
+            with self.subTest(grant=bad), patch.object(c, "portal_budget", return_value=bad):
+                with self.assertRaises(c.BudgetWait):
+                    c.schedule({"coordinated": True}, 1800000000, False)
+
+    def test_new_events_during_batch_wait_for_next_round(self):
+        now = 1800000000
+        lease = {"allow": 2, "events": {"chats": 7}}
+        calls = []
+        def chat(cid, title, kind, st, *args, http, **kwargs):
+            http("GET", "/simulated")
+            calls.append(cid)
+            st["chats"].setdefault(cid, {})["last_ms"] = now * 1000
+            return 1
+
+        with patch.object(c.time, "time", return_value=now) as clock, \
+             patch.object(c, "portal_budget", return_value=lease), \
+             patch.object(c.fu, "api_get", return_value={}), \
+             patch.object(c.fu, "http_json", return_value={}), \
+             patch.object(c.fu, "paginate", return_value=[{"chat_id": x} for x in "abcde"]), \
+             patch.object(c, "discover_p2p"), patch.object(c, "collect_chat", side_effect=chat), \
+             patch.object(c, "collect_docs") as docs, patch.object(c, "collect_minutes"), \
+             patch.object(c, "collect_calendar") as calendar:
+            self.assertEqual(c.main([]), 1)
+            self.assertNotIn("seen", c.load_usage())
+            self.assertEqual(set(c.load_state()["chats"]), {"a", "b"})
+            lease["events"] = {"chats": 8}
+            clock.return_value += 14400
+            self.assertEqual(c.main([]), 1)
+            self.assertNotIn("seen", c.load_usage())
+            clock.return_value += 14400
+            self.assertEqual(c.main([]), 0)
+            self.assertEqual(calls, list("abcde"))
+            docs.assert_called_once()
+            calendar.assert_called_once()
+            self.assertEqual(c.load_usage()["seen"], {"chats": 7})
+            clock.return_value += 7200
+            lease["allow"] = 48
+            self.assertEqual(c.main([]), 0)
+            self.assertEqual(c.load_usage()["seen"], {"chats": 8})
+            self.assertEqual(calls, list("abcde") * 2)
+            calendar.assert_called_once()
+
+    def test_exhausted_member_resumes_only_after_monthly_spread(self):
+        # 2030-01-01 00:00 China time
+        midnight = 1893427200
+        c.save_usage(dict(month="2029-12", calls=9901, blocked=True, coordinated=True))
+        with patch.object(c, "quota_month", return_value="2030-01"), \
+             patch("secrets.randbelow", return_value=3600) as delay, \
+             patch.object(c.time, "time", return_value=midnight) as clock, \
+             patch.object(c, "portal_budget", return_value={"allow": 48}) as lease, \
+             patch.object(c, "collect_round", return_value=0) as run:
+            c.main([])
+            clock.return_value += 3000
+            c.main([])
+            run.assert_not_called()
+            lease.assert_not_called()
+            delay.assert_called_once_with(7200)
+            clock.return_value += 600
+            self.assertEqual(c.main([]), 0)
+            run.assert_called_once()
+            self.assertEqual(c.load_usage()["calls"], 0)
+
+    def test_resume_calendar_does_not_reload_finished_steps(self):
+        now = 1800000000
+        def take(*args, http, **kwargs):
+            http("GET", "/simulated")
+            return 0
+        with patch.object(c.time, "time", return_value=now) as clock, \
+             patch.object(c, "portal_budget", return_value={"allow": 2}), \
+             patch.object(c.fu, "api_get", return_value={}), \
+             patch.object(c.fu, "http_json", return_value={}), \
+             patch.object(c.fu, "paginate", return_value=[]), \
+             patch.object(c, "discover_p2p"), \
+             patch.object(c, "collect_docs", side_effect=take) as docs, \
+             patch.object(c, "collect_minutes", side_effect=take) as minutes, \
+             patch.object(c, "collect_calendar", side_effect=take) as calendar:
+            self.assertEqual(c.main([]), 1)
+            self.assertNotIn("calendar_checked", c.load_state())
+            clock.return_value += 14400
+            self.assertEqual(c.main([]), 0)
+            docs.assert_called_once()
+            minutes.assert_called_once()
+            self.assertEqual(calendar.call_count, 2)
+            self.assertEqual(c.load_state()["calendar_checked"], clock.return_value)
+            self.assertNotIn("collector_batch", c.load_state())
+            self.assertEqual(c.load_usage()["calls"], 3)
+
+    def test_grant_cannot_cross_midnight(self):
+        meter = c.Meter({"month": "2029-12", "calls": 2})
+        meter.left = 48
+        with patch.object(c, "quota_month", return_value="2030-01"), self.assertRaises(c.BudgetWait):
+            meter.request(lambda: self.fail("previous month's grant was spent"))
+        self.assertEqual(meter.usage["calls"], 2)

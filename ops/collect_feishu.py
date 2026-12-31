@@ -201,12 +201,12 @@ class CollectionPaused(Exception):
 
 # The OS still wakes every 10 minutes. Only this collector is throttled.
 HOUR = 3600
-EVENT_INTERVAL = HOUR
-ACTIVE_INTERVAL = 2 * HOUR
-IDLE_INTERVAL = 6 * HOUR
-COLD_CHAT_INTERVAL = 4 * HOUR
-CALENDAR_INTERVAL = 4 * HOUR
-LOCAL_MONTHLY_LIMIT = 18_000  # conservative request attempts, not the enterprise's bill
+EVENT_INTERVAL = 2 * HOUR
+ACTIVE_INTERVAL = 4 * HOUR
+IDLE_INTERVAL = 12 * HOUR
+COLD_CHAT_INTERVAL = 12 * HOUR
+CALENDAR_INTERVAL = 12 * HOUR
+LOCAL_MONTHLY_LIMIT = 9_000  # conservative request attempts, not the enterprise's bill
 
 
 def quota_month():
@@ -223,8 +223,20 @@ def load_usage():
         usage = json.loads(usage_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         usage = {}
-    if usage.get("month") != quota_month():
-        return {"month": quota_month(), "calls": 0, "by_kind": {}}
+    month = quota_month()
+    if usage.get("month") != month:
+        # Only the bill and the quota breaker expire. Keep cooldowns, unfinished
+        # work, seen events and the requirement to obtain a personal grant.
+        exhausted = usage.pop("blocked", False) or usage.get("calls", 0) >= LOCAL_MONTHLY_LIMIT
+        usage.update(month=month, calls=0, by_kind={})
+        usage.pop("resume_after", None)
+        if exhausted:
+            from datetime import timezone
+            from secrets import randbelow
+            first = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone(timedelta(hours=8)))
+            # Spread resumption over the first two hours, without delaying
+            # machines which come back online later in the month.
+            usage["resume_after"] = first.timestamp() + randbelow(EVENT_INTERVAL)
     return usage
 
 
@@ -248,8 +260,12 @@ class Meter:
         self.kind = "chats"
 
     def request(self, fn, *args, **kwargs):
-        if getattr(self,"left",1)<=0:raise BudgetWait()
-        if hasattr(self,"left"):self.left-=1
+        if "month" in self.usage and self.usage["month"] != quota_month():
+            raise BudgetWait()  # a previous month's lease cannot fund a new month
+        if getattr(self, "left", 1) <= 0:
+            raise BudgetWait()
+        if hasattr(self, "left"):
+            self.left -= 1
         counts = self.usage.setdefault("by_kind", {})
         counts[self.kind] = counts.get(self.kind, 0) + 1
         self.usage["calls"] = self.usage.get("calls", 0) + 1
@@ -318,8 +334,10 @@ def portal_budget(usage, poll):
     req=Request(url+"/api/sync/feishu-budget",json.dumps(payload).encode(),headers)
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=8) as response:
         data=json.loads(response.read(8192))
-    if not data.get("bound"):return {}
-    if data.get("month")!=quota_month():raise BudgetWait()
+    if data.get("bound") is False:
+        return {}
+    if data.get("bound") is not True or data.get("month") != usage["month"]:
+        raise BudgetWait()
     return data
 
 
@@ -328,6 +346,8 @@ def schedule(usage, now, retry):
     if remaining <= 0:
         raise BudgetWait()  # never reserve enterprise budget for an exhausted device
 
+    if not retry and now < usage.get("resume_after", 0):
+        return None
     previous = usage.get("last_attempt", usage.get("last_ok"))
     pending = usage.get("incomplete") or usage.get("yielded")
     gap = ACTIVE_INTERVAL if pending else EVENT_INTERVAL
@@ -337,6 +357,14 @@ def schedule(usage, now, retry):
     interval = min(IDLE_INTERVAL, ACTIVE_INTERVAL * 2 ** min(2, usage.get("idle_rounds", 0)))
     last_ok = usage.get("last_ok")
     idle = not retry and not pending and last_ok is not None and 0 <= now - last_ok < interval
+
+    if idle:
+        # An empty event probe does not change last_ok. Remember it separately
+        # so the 10-minute task cannot poll the portal again immediately.
+        probe = usage.get("last_probe")
+        if probe is not None and 0 <= now - probe < EVENT_INTERVAL:
+            return None
+        usage["last_probe"] = now
 
     def changes(grant):
         return {k: v for k, v in grant.get("events", {}).items()
@@ -358,9 +386,10 @@ def schedule(usage, now, retry):
                 raise BudgetWait()
             if grant.get("blocked"):
                 raise CollectionPaused()
-        allowance = min(int(grant.get("allow", 96)), 96, remaining)
-        if allowance <= 0:
+        allowed = grant.get("allow") if grant else 96  # unbound local collector
+        if type(allowed) is not int or allowed <= 0:
             raise BudgetWait()
+        allowance = min(allowed, 96, remaining)
         return allowance, changes(grant)
     except (BudgetWait, CollectionPaused):
         raise
@@ -395,6 +424,9 @@ def locked_main(argv: list[str] | None = None) -> int:
         log.warning("99991403 飞书本月额度已耗尽，已暂停后台采集，本轮请求 0 次。下月自动恢复。")
         return 1  # keep the existing failure latch; do not announce a false recovery
     before = usage.get("calls", 0)
+    if before >= LOCAL_MONTHLY_LIMIT:
+        log.warning("本机本月飞书后台采集已达保护上限，下月恢复。")
+        return 1  # do not move the last real attempt on every scheduler wake
     meter = None
     now = time.time()
     try:
@@ -414,6 +446,8 @@ def locked_main(argv: list[str] | None = None) -> int:
         meter.active = False
         result = collect_round(load_state(), meter)
         if result == 0:
+            # A resumed batch must only acknowledge events it started with.
+            dirty = meter.events
             usage.update(last_ok=now, idle_rounds=0 if dirty or meter.active else
                          min(2, usage.get("idle_rounds", 0) + 1), yielded=False, incomplete=False)
             usage.setdefault("seen", {}).update(dirty)
@@ -426,7 +460,7 @@ def locked_main(argv: list[str] | None = None) -> int:
         if usage.get("calls", 0) >= LOCAL_MONTHLY_LIMIT:
             log.warning("本机本月飞书后台采集已达保护上限，下月恢复。")
         else:
-            log.warning("预算不足或预算服务暂不可用，保留进度，至少两小时后再试。")
+            log.warning("预算不足或预算服务暂不可用，保留进度，至少四小时后再试。")
         return 1
     except CollectionPaused:
         usage["blocked"] = True
@@ -442,42 +476,66 @@ def collect_round(st, meter):
     http = meter.http
     raw_dir = Path(os.environ.get("AGENTOS_RAW", "") or Path(__file__).resolve().parent.parent / "spaces" / "me" / "raw")
     initial_days = int(os.environ.get("FEISHU_INITIAL_DAYS", "30"))
-    try:
-        me = fu.api_get("/authen/v1/user_info", None, http)
-        groups = list(fu.paginate("/im/v1/chats", {"page_size": 100}, http))
-    except fu.FeishuError as e:
-        log.error("飞书接口不可用，请检查网络或授权")
-        return 1
-    failed = False
-    try:
-        discover_p2p(st, initial_days, http)
-    except fu.FeishuError as e:
-        log.info("私聊发现失败，请检查权限或网络")
-    targets = [(g["chat_id"], g.get("name") or "未命名群", "群聊") for g in groups]
-    targets += [(cid, name, "私聊") for cid, name in st["p2p"].items()]
-    targets.sort(key=lambda item:st["chats"].get(item[0],{}).get("polled",0))
-    for chat_id, title, kind in targets:
+    # Persist a finite work list when the grant ends between conversations.
+    # Otherwise a large account can spend every grant on the same chats and
+    # never reach documents, transcripts or the calendar.
+    batch = st.get("collector_batch")
+    if batch is None:
+        try:
+            me = fu.api_get("/authen/v1/user_info", None, http)
+            groups = list(fu.paginate("/im/v1/chats", {"page_size": 100}, http))
+        except fu.FeishuError:
+            log.error("飞书接口不可用，请检查网络或授权")
+            return 1
+        try:
+            discover_p2p(st, initial_days, http)
+        except fu.FeishuError:
+            log.info("私聊发现失败，请检查权限或网络")
+        targets = [(g["chat_id"], g.get("name") or "未命名群", "群聊") for g in groups]
+        targets += [(cid, name, "私聊") for cid, name in st["p2p"].items()]
+        targets.sort(key=lambda item: st["chats"].get(item[0], {}).get("polled", 0))
+        batch = st["collector_batch"] = {
+            "targets": targets, "next_chat": 0, "next_step": 0,
+            "my_id": me.get("open_id", ""), "events": getattr(meter, "events", {}),
+        }
+    else:
+        meter.events = batch["events"]
+        meter.active = batch.get("active", False)
+    targets = batch["targets"]
+    for index in range(batch["next_chat"], len(targets)):
+        chat_id, title, kind = targets[index]
         prior = st["chats"].get(chat_id, {})
         # A bot event is not evidence that every dormant group has changed.
         delay = COLD_CHAT_INTERVAL if prior.get("idle", 0) >= 3 else 0
         if chat_id in st.get("active_p2p", []):
             delay = 0
         if 0 <= time.time() - prior.get("polled", 0) < delay:
+            batch["next_chat"] = index + 1
             continue
         try:
-            n = collect_chat(chat_id, title, kind, st, raw_dir, initial_days, http=http, my_id=me.get("open_id", ""))
-            if n:meter.active=True
+            n = collect_chat(chat_id, title, kind, st, raw_dir, initial_days, http=http, my_id=batch["my_id"])
+            if n:
+                meter.active = batch["active"] = True
             row = st["chats"][chat_id]
             row.update(polled=time.time(), idle=0 if n else min(3, row.get("idle", 0) + 1))
             log.info("%s：新存 %d 条", kind, n)
-        except fu.FeishuError as e:
-            failed = True
+        except fu.FeishuError:
+            batch["failed"] = True
             log.error("%s采集失败，详见本机接口状态", kind)
-        finally:
-            save_state(st)
-    for name, step in (("文档", lambda: collect_docs(st, raw_dir, http=http, fetch=meter.image,
-                                                         changed="docs" in getattr(meter, "events", {}))), ("妙记", lambda: collect_minutes(st, raw_dir, http=http, fetch=meter.text)),
-                       ("日程", lambda: collect_calendar(raw_dir, http=http))):
+        except (BudgetWait, CollectionPaused):
+            save_state(st)  # this conversation stays at the front of the queue
+            raise
+        batch["next_chat"] = index + 1
+        save_state(st)
+    batch.update(targets=[], next_chat=0)
+    steps = (
+        ("文档", lambda: collect_docs(st, raw_dir, http=http, fetch=meter.image,
+                                      changed="docs" in batch["events"])),
+        ("妙记", lambda: collect_minutes(st, raw_dir, http=http, fetch=meter.text)),
+        ("日程", lambda: collect_calendar(raw_dir, http=http)),
+    )
+    for index in range(batch["next_step"], len(steps)):
+        name, step = steps[index]
         try:
             meter.kind = {"文档": "docs", "妙记": "minutes", "日程": "calendar"}[name]
             if name == "日程" and st.get("calendar_checked") and 0 <= time.time() - st.get("calendar_checked", 0) < CALENDAR_INTERVAL:
@@ -486,14 +544,19 @@ def collect_round(st, meter):
             if name == "日程":
                 st["calendar_checked"] = time.time()
             log.info("%s：%s", name, n)
-        except fu.FeishuError as e:
-            failed = True
+        except fu.FeishuError:
+            batch["failed"] = True
             log.error("%s采集失败，请检查权限或网络", name)
-        finally:
+        except (BudgetWait, CollectionPaused):
             save_state(st)
-    if not failed:
-        st.pop("active_p2p",None)
+            raise
+        batch["next_step"] = index + 1
         save_state(st)
+    failed = batch.get("failed")
+    st.pop("collector_batch")
+    if not failed:
+        st.pop("active_p2p", None)
+    save_state(st)
     return 1 if failed else 0
 
 
@@ -723,7 +786,7 @@ def _metadata(due, docs, http):
 
 
 def _due_documents(targets, docs, now, changed=False):
-    recheck = ACTIVE_INTERVAL if changed else DOC_RECHECK_SEC
+    recheck = EVENT_INTERVAL if changed else DOC_RECHECK_SEC
     for token, it in targets.items():
         d = docs.get(token, {})
         if d.get("fmt") == DOC_FMT:

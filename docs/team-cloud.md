@@ -1,12 +1,12 @@
 # Windows 成员接入与更新
 
-客户端 3.2.6，无需另升网站。[打开团队工作台](https://team.bitflows.cn/)。以下操作都在自己的电脑上完成，无需登录服务器或加入专用网络。
+客户端 3.2.7。网页更新需要网站也支持 3.2.7 更新接口。[打开团队工作台](https://team.bitflows.cn/)。以下操作都在自己的电脑上完成，无需登录服务器或加入专用网络。
 
 | 你的情况 | 需要做什么 |
 | --- | --- |
 | 只用网页问答、查看项目或上传文件 | 直接登录网站 |
 | 电脑上已装 AgentOS，首次接入云端 | 按下方「首次接入」操作一次 |
-| 已绑定，日常更新 | 只运行 `Team-Update.cmd` |
+| 已绑定，日常更新 | 在「同步范围」点「检查并更新」，或使用 `Team-Update.cmd` |
 | 已绑定，补开复盘或回传 | 更新后再运行 `Team-Cloud.cmd` |
 | 更改飞书文档、GitHub 备份或机器人设置 | 已绑定后[单独选配](member-setup.md#单独选配) |
 | 从未安装，需要自动采集电脑资料 | 先看[本机安装指南](deploy-windows.md)，完成本机安装后回来接入 |
@@ -43,6 +43,15 @@ git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no
 
 ## 日常更新
 
+**网页更新**　网站和客户端支持此功能后，进入[团队网站](https://team.bitflows.cn/)的「设置 → 同步范围 → 电脑端更新」。每台电脑只需首次启用一次，不用反复运行 Team-Cloud。
+
+- **能看到「检查并更新」**　核对系统、设备短号和最近上报时间，点一次即可。手机也能发起。电脑联网并开启自动同步后，会在下轮同步时处理，通常约 10 分钟。排队期间可取消，24 小时未领取会过期。看到「更新成功」或「已是最新」再核对版本。同步成功时间另行显示。
+- **显示「首次启用」或没有更新入口文件**　请在要更新的电脑上打开同一页面，选择「下载 Windows 更新助手」。双击下载的 `AgentOS-Update.cmd`，等待窗口显示 `UPDATE OK`。
+
+助手适用于本人用户目录下的 AgentOS 团队版 Git 安装。它直接从团队 GitHub 仓库获取 main 分支，补齐本机更新程序。无需先运行旧更新器，也不会把个人笔记推送到 GitHub。看到 `UPDATE OK` 后保持联网，等一轮同步再刷新。已绑定的电脑沿用原授权，未绑定才需首次接入。旧站尚无此功能时可使用下面的本机入口。
+
+**本机备用入口**
+
 双击 `Team-Update.cmd` 即可。也可在本机 Windows PowerShell 执行下面一行。它更新本地程序，保留账号和同步设置。网站升级由管理员统一完成。
 
 ```powershell
@@ -51,18 +60,7 @@ git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no
 
 个人画像、复盘和项目笔记可保留在原位。新版显示 UPDATE OK 表示本机已包含团队版本。更新不会自动开启复盘、备份或飞书。
 
-<details>
-<summary>旧版提示「请先处理本地未提交的改动」时展开</summary>
-
-仅当本机变更只有 spaces/me/kb 内个人笔记或其备份提交时，使用下面的一次性更新命令。遇到程序改动、暂存内容或合并冲突请保留原文件，不要强制覆盖。
-
-在本机 Windows PowerShell 执行。-C 指定安装目录，pull 从团队仓库下载并合并程序。--no-rebase --no-edit 沿用合并历史和默认说明，--no-autostash 不自动收起本地改动，不会推送本机笔记。成功后仍使用原来的 Team-Update 入口。
-
-~~~powershell
-git -C "$env:USERPROFILE\AgentOS" -c http.version=HTTP/1.1 pull --no-rebase --no-edit --no-autostash https://github.com/19507429700/agentos-windows.git main
-~~~
-
-</details>
+如果程序文件有改动、存在暂存项、合并冲突或同名文件，先保留原文件并核对。GitHub 连接失败时先恢复网络再重试。可正常更新的个人 Markdown 笔记不用删除、提交或移走。请勿强制覆盖。
 
 ## 检查同步结果
 

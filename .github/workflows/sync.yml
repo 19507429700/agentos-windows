@@ -1,7 +1,7 @@
 name: Member sync regression
 on:
   push:
-    branches: [qa-feishu-324, qa-setup-325, qa-kb-update-326]
+    branches: [qa-feishu-324, qa-setup-325, qa-kb-update-326, qa-web-update-327]
 permissions:
   contents: read
 jobs:
@@ -17,4 +17,4 @@ jobs:
           python-version: '3.12'
       - name: Verify sync and local recovery using fixtures
         working-directory: ops
-        run: python -B -X utf8 -m unittest -v test_team_update test_onboarding test_team_portal_delta_client test_device_round test_approval_cleanup test_dialogue_continuity test_collect_ai_chats test_ai_chat_local test_windows_team_cloud test_windows_team_status test_feishu_flow test_feishu_budget test_feishu_migration_errors test_feishu_snapshots test_feishu_write
+        run: python -B -X utf8 -m unittest -v test_team_update test_client_update test_onboarding test_team_portal_delta_client test_device_round test_approval_cleanup test_dialogue_continuity test_collect_ai_chats test_ai_chat_local test_windows_team_cloud test_windows_team_status test_feishu_flow test_feishu_budget test_feishu_migration_errors test_feishu_snapshots test_feishu_write

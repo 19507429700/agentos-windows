@@ -160,7 +160,7 @@ def cycle(home):
                 report(p,'running')
         return response
     try:
-        result = run(profile,send=send)
+        result = run(profile,send=send,client_updates=sys.argv[1:]==['once'])
     except SyncBusy:
         raise
     except (ValueError,OSError,RuntimeError,KeyError):

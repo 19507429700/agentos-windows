@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import Counter
 from contextlib import closing
 
-VERSION='3.2.6'
+VERSION='3.2.7'
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def error(e):
     msg=str(e)
@@ -83,6 +83,9 @@ def reconcile(profile,approvals,detect,job,ctx):
 
 def start(profile,send,status,ctx):
     if 'fleet' not in status:return
+    # run_locked already checked the cloud instance and the account for this round.
+    ctx['client_update']=(status.get('enabled') is True
+                          and status['fleet'].get('client_update') is True)
     info=dict(version=VERSION,platform={'win32':'Windows','darwin':'macOS'}.get(sys.platform,'other'))
     key=digest(profile['user_id']+'\0'+profile['device'])[:24]
     if status['fleet'].get('setup_receipt') is True:
@@ -99,8 +102,24 @@ def notify(profile,send,ctx,result):
     try:send(profile,'/api/sync/round',body)
     except (ValueError,OSError,RuntimeError,KeyError):pass
 
-def execute(fn,profile,send,dry_run):
+def execute(fn,profile,send,dry_run,*,client_updates=False):
     ctx={'info':{}}
+    try:
+        return _round(fn,profile,send,dry_run,ctx)
+    finally:
+        # Last step under device_lock, after all archive and notebook work.
+        # Never let a separate update request alter the outcome of a sync.
+        if (client_updates and not dry_run and ctx.get('client_update')
+                and profile.get('_bound_archive') is True and profile.get('expected_instance')
+                and profile.get('url') == 'https://team.bitflows.cn'):
+            try:
+                from . import client_update
+                client_update.process(profile,send,VERSION)
+            except Exception:
+                pass
+
+
+def _round(fn,profile,send,dry_run,ctx):
     info=ctx['info']
     try:
         result=fn(profile,send,dry_run,ctx)

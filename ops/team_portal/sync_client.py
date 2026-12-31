@@ -95,7 +95,7 @@ def request(profile,path,body=None):
         headers['Host']=profile['upstream_host']
     req=Request(url+path,data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None,headers=headers)
     try:
-        with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=90) as response: return json.load(response)
+        with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=12 if path=='/api/sync/client-update' else 90) as response: return json.load(response)
     except HTTPError as error:
         if path in _CODE_STAGES:
             raise _code_error(path, error) from None
@@ -255,9 +255,9 @@ def include_documents(profile,state_dir):
     flag=state_dir/'feishu-docs.enabled'
     return profile.get('feishu_documents') is True or (flag.is_file() and flag.read_text('utf8').strip()==str(profile.get('user_id','')) and bool(profile.get('user_id')))
 
-def run(profile,send=request,dry_run=False):
+def run(profile,send=request,dry_run=False,*,client_updates=False):
     from .device_round import execute
-    with device_lock(Path(profile['state_dir']).resolve()): return execute(run_locked,profile,send,dry_run)
+    with device_lock(Path(profile['state_dir']).resolve()): return execute(run_locked,profile,send,dry_run,client_updates=client_updates)
 
 def sync_key(item):
     return hashlib.sha256((item['source']+'\0'+item['external_id']).encode()).hexdigest()

@@ -40,19 +40,67 @@ if(!(Test-Path -LiteralPath '.git') -or (!$Bootstrap -and !(Test-Path -LiteralPa
     throw '未找到 Windows 团队版安装目录，请核对 AgentOS 文件夹。'
 }
 
+# Preserve Unicode, spaces and newlines. Only pass internal Git arguments here.
+function Read-AgentOSGitPaths([string]$GitArgs) {
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo.FileName='git.exe'
+    $proc.StartInfo.Arguments=$GitArgs
+    $proc.StartInfo.WorkingDirectory=(Get-Location).Path
+    $proc.StartInfo.UseShellExecute=$false
+    $proc.StartInfo.RedirectStandardOutput=$true
+    $proc.StartInfo.StandardOutputEncoding=[System.Text.UTF8Encoding]::new($false,$true)
+    try {
+        if (!$proc.Start()) {throw '无法检查 Git 路径。'}
+        $paths=$proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {throw '无法核对 Git 路径。'}
+    } finally { $proc.Dispose() }
+    return [string]$paths
+}
+
 # Use Git pathspecs instead of parsing localized filenames or quoted Git output.
 function Assert-AgentOSNotesOnly {
     param([string[]]$Revisions = @())
-    $exclude = ':(top,glob,exclude)spaces/me/kb/**/*.[mM][dD]'
-    $templates=':(top,glob,exclude)spaces/me/kb/templates/**/*.[dD][oO][cC][xX]'
-    $keepers=':(top,glob,exclude)spaces/me/kb/**/.gitkeep'
-    git diff --quiet --no-ext-diff --ignore-submodules=none @Revisions -- . $exclude $templates $keepers
-    if ($LASTEXITCODE -ne 0) {throw '发现笔记以外的改动或无法核对差异，已停止更新。'}
-    $files = @(git diff --raw --no-renames --no-ext-diff @Revisions -- spaces/me/kb)
+    # Case-insensitive file suffixes only. Never widen the knowledge base root.
+    $exclude = @(
+        ':(top,glob,exclude)spaces/me/kb/**/.gitkeep'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[mM][dD]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[tT][xX][tT]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[cC][sS][vV]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[jJ][sS][oO][nN]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[pP][dD][fF]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[dD][oO][cC]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[dD][oO][cC][xX]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[xX][lL][sS]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[xX][lL][sS][xX]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[pP][pP][tT]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[pP][pP][tT][xX]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[pP][nN][gG]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[jJ][pP][gG]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[jJ][pP][eE][gG]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[gG][iI][fF]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[wW][eE][bB][pP]'
+        ':(top,glob,exclude)spaces/me/kb/**/?*.[sS][vV][gG]'
+    )
+    git diff --quiet --no-renames --no-ext-diff --ignore-submodules=none @Revisions -- . @exclude
+    if ($LASTEXITCODE -ne 0) {throw '发现知识库白名单以外的改动或无法核对差异，已停止更新。'}
+    $files = @(git diff --raw --no-renames --no-ext-diff --ignore-submodules=none @Revisions -- spaces/me/kb)
     if ($LASTEXITCODE -ne 0) {throw '无法核对个人笔记，未合并更新。'}
     foreach ($item in $files) {
         if ($item -notmatch '^:(?:100644 (?:100644|000000)|000000 100644) ') {
             throw '个人知识库中有链接、执行权限或文件类型变化，请先核对。'
+        }
+    }
+    if (!$Revisions.Count) {
+        $other = @(git ls-files --others --exclude-standard -- spaces/me/kb @exclude)
+        if ($LASTEXITCODE -ne 0 -or $other.Count) {throw '知识库有未跟踪的非白名单文件，请先核对。'}
+        $names = Read-AgentOSGitPaths 'ls-files --others --exclude-standard -z -- spaces/me/kb'
+        foreach ($name in ([string]$names).Split([char]0)) {
+            if (!$name) {continue}
+            $item = Get-Item -Force -LiteralPath (Join-Path (Get-Location).Path $name)
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw '知识库有未跟踪的目录或链接，请先核对。'
+            }
         }
     }
 }
@@ -131,19 +179,7 @@ if ($ancestor -ne $startHead) {
 # A diverged Git merge can replace ignored files despite --no-overwrite-ignore.
 # Read NUL-separated UTF-8 paths directly even in a legacy PowerShell console.
 function Assert-AgentOSNewPathsFree {
-    $proc = New-Object System.Diagnostics.Process
-    $proc.StartInfo.FileName='git.exe'
-    $proc.StartInfo.Arguments="diff --name-only --no-renames --no-ext-diff --diff-filter=A -z $ancestor $target --"
-    $proc.StartInfo.WorkingDirectory=(Get-Location).Path
-    $proc.StartInfo.UseShellExecute=$false
-    $proc.StartInfo.RedirectStandardOutput=$true
-    $proc.StartInfo.StandardOutputEncoding=[System.Text.UTF8Encoding]::new($false,$true)
-    try {
-        if (!$proc.Start()) {throw '无法检查新增文件。'}
-        $paths=$proc.StandardOutput.ReadToEnd()
-        $proc.WaitForExit()
-        if ($proc.ExitCode -ne 0) {throw '无法核对团队新增文件。'}
-    } finally { $proc.Dispose() }
+    $paths = Read-AgentOSGitPaths "diff --name-only --no-renames --no-ext-diff --diff-filter=A -z $ancestor $target --"
     foreach ($name in $paths.Split([char]0)) {
         if (!$name) {continue}
         $path=Join-Path (Get-Location).Path $name

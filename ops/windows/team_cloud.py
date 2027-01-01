@@ -182,7 +182,7 @@ def wizard():
             print('CHECK INCOMPLETE  本机未绑定，请本人运行 Team-Cloud。')
             raise SystemExit(2)
         p=bind(ROOT,home,existing_only=True)
-        raise SystemExit(onboarding.inspect(p,snapshot()['scheduler']))
+        raise SystemExit(onboarding.command_check(p,snapshot()['scheduler']))
     action=sys.argv[1] if len(sys.argv)>1 else 'setup'
     if len(sys.argv)>2 or action not in ('setup','local',*onboarding.OPTIONAL):
         raise SetupError('请使用 setup、check、documents、backup、bot、local、status 或 pause。')

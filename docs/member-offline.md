@@ -20,6 +20,9 @@ Windows 在 PowerShell 用 `$env:变量名='值'`，Mac 在终端用 `export 变
 
 ~~~powershell
 & {
+  $ErrorActionPreference='Stop'
+  $PSNativeCommandUseErrorActionPreference=$false
+  $rc=$null
   $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
   $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
   try {
@@ -32,9 +35,16 @@ Windows 在 PowerShell 用 `$env:变量名='值'`，Mac 在终端用 `export 变
     git -C "$tmp\repo" checkout -q --detach $hash
     if ($LASTEXITCODE -ne 0) { throw '离线解包失败' }
     & "$tmp\repo\Team-Update.cmd" bootstrap
+    $rc=$LASTEXITCODE
   } finally {
     $dir.Refresh()
     if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  }
+  $global:LASTEXITCODE=$rc
+  if ($rc -ne 0) {
+    $argvPS=[Environment]::GetCommandLineArgs()
+    if ($argvPS -match '^-(c|command|e|enc|encodedcommand|f|file|noninteractive)$' -and !($argvPS -match '^-noexit$')) { exit $rc }
+    throw "更新尚未完成，退出码 $rc，请看上方提示。"
   }
 }
 ~~~
@@ -58,7 +68,7 @@ Windows 在 PowerShell 用 `$env:变量名='值'`，Mac 在终端用 `export 变
 )
 ~~~
 
-结果和[主教程](member-setup.md)相同，缺少环境时报 `UPDATE PARTIAL`。完整离线数据可给没有入口的旧版补齐文件，不适用于全新安装。Windows 依赖按原安装约定优先使用本人设置，未指定来源时用清华 HTTPS 镜像。确认网络允许的来源后可在当前 PowerShell 设置 `$env:AGENTOS_PIP_INDEX='https://pypi.org/simple'` 再运行 Team-Update。不会修改微信设置或全局 Python。
+结果和[主教程](member-setup.md)相同。`UPDATE OK`（0）表示更新已核实。`UPDATE PARTIAL`（4）表示代码已合入，运行条件仍需处理。核验或合并报错（如 1）请保留现场。不要把非零退出码当作成功。完整离线数据可给没有入口的旧版补齐文件，不适用于全新安装。Windows 依赖按原安装约定优先使用本人设置，未指定来源时用清华 HTTPS 镜像。确认网络允许的来源后可在当前 PowerShell 设置 `$env:AGENTOS_PIP_INDEX='https://pypi.org/simple'` 再运行 Team-Update。不会修改微信设置或全局 Python。
 
 ## 飞书报错先看来自哪里
 

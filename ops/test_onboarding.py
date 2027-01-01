@@ -9,7 +9,17 @@ class Onboarding(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root=self.root=Path(tmp.name)
+        root=self.root=Path(tmp.name).resolve()
+        # Never consult the real user's Feishu marker, home, or setup receipts.
+        dirs = dict(HOME=str(root), USERPROFILE=str(root), APPDATA=str(root),
+                    LOCALAPPDATA=str(root), AGENTOS_STATE_DIR=str(root/'.agentos'),
+                    AGENTOS_RAW=str(root/'spaces/me/raw'))
+        for ctx in (patch.dict(os.environ, dirs), patch.object(Path, 'home', return_value=root)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        os.environ.pop('AGENTOS_CHECK_WRAPPER', None)
+        self.health = dict(instance='demo', mode='cloud', personal_device=True,
+                           feishu_device_budget=True)
         raw=root/'spaces/me/raw'
         raw.mkdir(parents=True)
         self.kb=raw.parent/'kb'
@@ -35,7 +45,7 @@ class Onboarding(unittest.TestCase):
     def api(self,p,path,body=None):
         if path=='/api/sync/status':return self.sync
         if path=='/api/me':return {'user':{'id':'a1'}}
-        if path=='/api/storage/health':return {'instance':'demo','mode':'cloud','personal_device':True}
+        if path=='/api/storage/health':return self.health
         if path=='/api/model':return {'has_key':self.model}
         self.assertEqual(path,'/api/personal-review')
         if not body:return dict(self.cloud)
@@ -229,6 +239,91 @@ class Onboarding(unittest.TestCase):
         check(2,'CHECK INCOMPLETE')
         self.assertEqual(self.ops,['stage','activate'])
 
+    def check_result(self, code, label, scheduler='enabled', wrapper=False):
+        import io, contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            if wrapper:
+                with patch.dict(os.environ, {'AGENTOS_CHECK_WRAPPER':'1'}):
+                    actual = setup.command_check(self.p, scheduler)
+            else:
+                actual = setup.inspect(self.p, scheduler)
+        self.assertEqual(actual, code, out.getvalue())
+        labels = ('CHECK OK', 'CHECK INCOMPLETE', 'WAITING FIRST SYNC', 'SYNC ONLY')
+        self.assertEqual([s for s in labels if s in out.getvalue()], [label], out.getvalue())
+
+    def test_isolated_home_and_real_budget_guard(self):
+        self.assertEqual(Path.home(), self.root)
+        self.assertFalse(setup.needs_feishu_budget())
+        self.assertEqual(self.wizard('Y'), 'configured')
+        nb.cycle(self.p, self.api, {})
+        self.health.pop('feishu_device_budget')
+        self.check_result(0, 'CHECK OK')
+        marker = self.root/'.agentos/feishu_user_token.json'
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text('not a credential', 'utf8')
+        self.assertTrue(setup.needs_feishu_budget())
+        self.check_result(2, 'CHECK INCOMPLETE')
+        self.health['feishu_device_budget'] = False
+        self.check_result(2, 'CHECK INCOMPLETE')
+        self.health['feishu_device_budget'] = True
+        self.check_result(0, 'CHECK OK')
+        self.assertEqual(marker.read_text('utf8'), 'not a credential')
+
+    def test_sync_only_first_round_and_status_are_per_device_and_read_only(self):
+        self.model = False
+        self.sync['fleet']['last_success'] = {'other':time.time()}
+        self.assertEqual(self.wizard('N'), 'declined')
+        receipt = self.state.parent/'setup.json'
+        snapshot = receipt.read_bytes()
+        since = json.loads(snapshot)['await_since']
+        with patch.object(setup.time, 'time', return_value=since+1799):
+            self.assertEqual(self.wizard('N'), 'declined')
+            self.check_result(3, 'WAITING FIRST SYNC')
+            self.check_result(13, 'WAITING FIRST SYNC', wrapper=True)
+        self.assertEqual(snapshot, receipt.read_bytes())
+        with patch.object(setup.time, 'time', return_value=since+1800):
+            self.check_result(2, 'CHECK INCOMPLETE')
+        for task in ('absent', 'disabled', 'unknown'):
+            self.check_result(2, 'CHECK INCOMPLETE', task)
+        self.sync['enabled'] = False
+        self.check_result(2, 'CHECK INCOMPLETE')
+        self.sync['enabled'] = True
+        self.sync['fleet']['last_success'][self.device] = time.time()
+        setup.round_result(self.p, 'ok')
+        self.assertNotIn('await_since', json.loads(receipt.read_bytes()))
+        snapshot = receipt.read_bytes()
+        with patch.object(setup, 'request', return_value=self.sync) as call:
+            self.check_result(0, 'SYNC ONLY')
+            call.assert_called_once_with(self.p, '/api/sync/status')
+        self.check_result(10, 'SYNC ONLY', wrapper=True)
+        self.assertEqual(snapshot, receipt.read_bytes())
+        self.check_result(2, 'CHECK INCOMPLETE', 'disabled')
+        with patch.object(setup.time, 'time', return_value=time.time()+1801):
+            self.check_result(2, 'CHECK INCOMPLETE')
+        self.assertEqual(self.ops, [])
+        self.assertFalse(self.state.exists())
+
+    def test_sync_only_failure_is_not_hidden_or_rearmed(self):
+        self.sync['fleet']['last_success'] = {}
+        self.assertEqual(self.wizard('N'), 'declined')
+        for outcome in ('failed', 'paused'):
+            dr.notify(dict(self.p, _bound_archive=True), None, {}, outcome)
+            self.check_result(2, 'CHECK INCOMPLETE')
+            self.assertEqual(self.wizard('N'), 'declined')
+            self.check_result(2, 'CHECK INCOMPLETE', wrapper=True)
+            self.sync['fleet']['last_success'][self.device] = time.time()
+            self.check_result(2, 'CHECK INCOMPLETE')
+            dr.notify(dict(self.p, _bound_archive=True), None, {}, 'ok')
+            self.check_result(0, 'SYNC ONLY')
+
+    def test_old_sync_only_receipt_with_recent_round(self):
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        nb.save(self.state.parent/'setup.json', {'setup':'declined'})
+        self.check_result(0, 'SYNC ONLY')
+        self.sync['fleet']['last_success'] = {}
+        self.check_result(2, 'CHECK INCOMPLETE')
+
     def test_mirror_then_read_only_check(self):
         self.assertEqual(self.wizard('y',''),'configured')
         self.assertEqual(setup.inspect(self.p,'enabled'),2)
@@ -255,6 +350,60 @@ class Onboarding(unittest.TestCase):
             dr.start(self.p,lambda p,path,b:out.append(b),{'fleet':fleet},{'info':{}})
             self.assertEqual(out[0]['info'].get('setup'),expected)
             self.assertNotIn('fixture-private',json.dumps(out))
+
+    def test_sync_only_native_launcher_status_and_return_code(self):
+        # Exercise the real entry scripts and checker with a fake device and local status.
+        import shutil, venv
+        ops = Path(__file__).resolve().parent
+        install = self.root/'test client'
+        command = 'Team-Cloud.cmd' if sys.platform == 'win32' else 'Team-Cloud.command'
+        if sys.platform not in ('win32','darwin') or not (ops.parent/command).is_file():
+            self.skipTest('requires the matching launcher')
+        install.mkdir()
+        venv.EnvBuilder(with_pip=False).create(str(self.root/'.agentos/venv'))
+        shutil.copy2(ops.parent/command, install/command)
+        if sys.platform == 'win32':
+            entry = install/'ops/windows/team_cloud.py'
+            entry.parent.mkdir(parents=True)
+            shutil.copy2(ops/'windows/install.ps1', entry.parent/'install.ps1')
+            args = [str(install/command), 'check']
+        else:
+            entry = install/'ops/team_portal/mac.py'
+            entry.parent.mkdir(parents=True)
+            (entry.parent/'__init__.py').write_text(
+                '__path__.append(' + repr(str(ops/'team_portal')) + ')', 'utf8')
+            args = ['/bin/bash', str(install/command), 'check']
+        entry.write_text('import sys, os, json\nsys.path.insert(0, ' + repr(str(ops)) + ')\n' +
+                         'from team_portal import onboarding as ob\n' +
+                         'assert sys.argv[1:] == ["check"]\n' +
+                         'ob.request = lambda p, path: json.loads(os.environ["TEST_SYNC"])\n' +
+                         'raise SystemExit(ob.command_check(' + repr(self.p) +
+                         ', os.environ["TEST_TASK"]))\n', 'utf8')
+        self.sync['fleet']['last_success'] = {}
+        self.assertEqual(self.wizard('N'), 'declined')
+        for task, code, expected in [('enabled',3,b'WAITING FIRST SYNC'),
+                                     ('absent',2,b'CHECK INCOMPLETE'), ('enabled',0,b'SYNC ONLY')]:
+            if not code:
+                self.sync['fleet']['last_success'][self.device] = time.time()
+            env = dict(os.environ, TEST_SYNC=json.dumps(self.sync), TEST_TASK=task,
+                       PSModuleAnalysisCachePath=str(self.root/'test-cache'))
+            result = subprocess.run(args, cwd=install, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=35)
+            self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+            self.assertEqual(result.stdout.count(expected), 1, result.stdout)
+            self.assertNotIn(b'CHECK OK', result.stdout)
+
+    def test_member_guides_agree_on_check_results(self):
+        docs = Path(__file__).resolve().parents[1]/'docs'
+        tables = []
+        for name in ('member-setup.md', 'member-ai.md'):
+            guide = (docs/name).read_text('utf8')
+            table = guide.split('| `Team-Cloud check`', 1)[1].split('\n\n', 1)[0]
+            for caption, code in [('SYNC ONLY',0), ('CHECK OK',0),
+                                  ('WAITING FIRST SYNC',3), ('CHECK INCOMPLETE',2)]:
+                self.assertIn(f'| `{caption}`（{code}） |', table)
+            tables.append(table)
+        self.assertEqual(*tables)
 
     def test_real_command_refuses_pipe_without_setup(self):
         ops=Path(__file__).resolve().parent

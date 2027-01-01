@@ -29,6 +29,8 @@ if ($TeamCloud) {
     if ($TeamAction -eq 'Check') { $env:AGENTOS_CHECK_WRAPPER='1' }
     & $TeamPython -I -B -X utf8 (Join-Path $PSScriptRoot 'team_cloud.py') ($TeamAction.ToLowerInvariant())
     $result=$LASTEXITCODE
+    # Ordinary-only checks already verified the sync task. Skip unrelated runtime checks.
+    if ($TeamAction -eq 'Check' -and $result -in @(10,13)) { exit ($result - 10) }
     if ($TeamAction -eq 'Check' -and $result -in @(0,3)) {
         try { & $runtime -Mode Check }
         catch { Write-Host "CHECK INCOMPLETE  $($_.Exception.Message)"; exit 2 }

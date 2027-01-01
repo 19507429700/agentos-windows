@@ -63,25 +63,68 @@ def _receipt(p):
 def round_result(p, result):
     """Do not hide an actual failure under a first-round grace period."""
     receipt = _receipt(p)
-    if receipt.get('await_since') and result in ('failed', 'paused', 'ok'):
-        receipt.pop('await_since')
+    if result not in ('failed', 'paused', 'ok') or not receipt:
+        return
+    changed = receipt.pop('await_since', None) is not None
+    # A recent *previous* success must not mask a later failed local round.
+    if receipt.get('setup') == 'declined':
+        failed = result != 'ok'
+        if failed != bool(receipt.get('sync_failed')):
+            changed = True
+            if failed:
+                receipt['sync_failed'] = True
+            else:
+                receipt.pop('sync_failed', None)
+    if changed:
         nb.save(nb.home(p)/'setup.json', receipt)
+
+
+def command_check(p, scheduler):
+    """Signal ordinary-only success/wait to the launcher, which maps 10/13 to 0/3."""
+    choice = status(p)
+    result = _inspect(p, scheduler, choice)
+    if (choice == 'declined' and result in (0, 3)
+            and os.environ.get('AGENTOS_CHECK_WRAPPER') == '1'):
+        return 10 + result
+    return result
 
 
 def inspect(p, scheduler):
     """Do not start sync, pull notes, change settings or contact a model."""
+    return _inspect(p, scheduler, status(p))
+
+
+def _inspect(p, scheduler, choice):
     from .device_round import digest, VERSION
     sync = request(p, '/api/sync/status')
-    review = request(p, '/api/personal-review')
     key = digest(p['user_id']+'\0'+p['device'])[:24]
     last = sync.get('fleet', {}).get('last_success', {}).get(key)
-    stamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(last)) if last else '未核实'
+    receipt = _receipt(p)
+    since = receipt.get('await_since')
+    now = time.time()
+    enabled = sync.get('enabled') is True and scheduler == 'enabled'
+    recent = type(last) in (int, float) and 0 <= now-last <= 1800
+    waiting = (enabled and last is None and type(since) in (int, float)
+               and 0 <= now-since < 1800)
+    stamp = (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(last))
+             if type(last) in (int, float) and 0 < last <= now else '未核实')
     print('客户端', VERSION, '绑定账号', p['user_id'])
-    print('本机设置', {'pending':'待本人确认','declined':'仅普通同步','configured':'已配置','failed':'上次未完成'}[status(p)])
+    print('本机设置', {'pending':'待本人确认','declined':'仅普通同步','configured':'已配置','failed':'上次未完成'}[choice])
+    print('普通同步', '允许' if sync.get('enabled') else '已暂停', '本机定时任务', scheduler, '最近整轮成功（本机时间）', stamp)
+    if choice == 'declined':
+        if enabled and not receipt.get('sync_failed'):
+            if waiting:
+                print('WAITING FIRST SYNC  仅普通同步，正在等本机首轮完成。约 10 分钟后再检查，无需重复接入。')
+                return 3
+            if recent:
+                print('SYNC ONLY  本机普通同步正常。此次检查不包含复盘和回传。')
+                return 0
+        print('CHECK INCOMPLETE  请检查普通同步是否暂停、本机定时任务以及最近一轮结果。')
+        return 2
+
+    review = request(p, '/api/personal-review')
     if not review.get('imported'):
         print('个人模型', '已配置，未发测试请求' if request(p,'/api/model').get('has_key') else '未配置，请先在网站保存')
-
-    print('普通同步', '允许' if sync['enabled'] else '已暂停', '本机定时任务', scheduler, '最近整轮成功（本机时间）', stamp)
     active = bool(review.get('imported') and review['enabled'])
     print('云端复盘', '已开启' if active else '已暂停' if review.get('imported') else '未移交', '云端笔记', review['count'])
     state = nb.home(p)/'state.json'
@@ -103,15 +146,11 @@ def inspect(p, scheduler):
             print('CHECK INCOMPLETE  网站尚未确认飞书额度接口的设备权限。普通同步和复盘见上方，无需重绑。')
             return 2
         print('飞书设备额度接口 已开放，实际采集结果请看采集日志。')
-    since = _receipt(p).get('await_since')
-    if (last is None and status(p)=='configured' and active and sync['enabled']
-            and scheduler == 'enabled' and intact_partial
-            and type(since) in (int, float) and 0 <= time.time() - since < 1800):
+    if waiting and choice == 'configured' and active and intact_partial:
         if os.environ.get('AGENTOS_CHECK_WRAPPER') != '1':
             print('WAITING FIRST SYNC  设置已完成，正在等本机首轮同步和回传。约 10 分钟后再检查，无需重复接入。')
         return 3
-    if not (status(p)=='configured' and active and sync['enabled'] and scheduler == 'enabled' and last
-            and 0 <= time.time()-last <= 1800 and ready):
+    if not (choice == 'configured' and active and enabled and recent and ready):
         print('CHECK INCOMPLETE  请在网站「同步范围」核对，首次接入或补授权请本人打开 Team-Cloud。')
         return 2
     if os.environ.get('AGENTOS_CHECK_WRAPPER') != '1':
@@ -132,15 +171,17 @@ def configure(p):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         previous = _receipt(p)
         receipt = {'setup':choice}
-        if choice == 'configured':
-            # Reopening setup must never reset the window or hide old failures.
-            if previous.get('setup') != 'configured':
-                from .device_round import digest
-                key = digest(p['user_id']+'\0'+p['device'])[:24]
-                if not sync.get('fleet', {}).get('last_success', {}).get(key):
+        if choice in ('configured', 'declined'):
+            # Only a new setup starts the 30-minute window, never a repeat check.
+            from .device_round import digest
+            key = digest(p['user_id']+'\0'+p['device'])[:24]
+            if sync.get('fleet', {}).get('last_success', {}).get(key) is None:
+                if previous.get('setup') not in ('configured', 'declined'):
                     receipt['await_since'] = time.time()
-            elif 'await_since' in previous:
-                receipt['await_since'] = previous['await_since']
+                elif 'await_since' in previous:
+                    receipt['await_since'] = previous['await_since']
+            if choice == 'declined' and previous.get('sync_failed'):
+                receipt['sync_failed'] = True
         nb.save(root/'setup.json', receipt)
         return choice
 

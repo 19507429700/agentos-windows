@@ -113,6 +113,44 @@ class TeamUpdateTests(unittest.TestCase):
         self.assertTrue(moved.is_file())
         self.assertFalse((self.local / PROFILE).exists())
 
+    def test_private_knowledge_base_formats_add_modify_delete(self):
+        names = ['材料.文件.' + ext for ext in
+                 'md txt csv json pdf doc docx xls xlsx ppt pptx png jpg jpeg gif webp svg'.split()]
+        names.append('.gitkeep')
+        for name in names:
+            self.write(self.local, 'spaces/me/kb/nested/' + name, 'first')
+            self.write(self.local, 'spaces/me/kb/remove/' + name, 'delete')
+        self.commit(self.local)
+        for name in names:
+            self.write(self.local, 'spaces/me/kb/nested/' + name, 'modified')
+            (self.local / 'spaces/me/kb/remove' / name).unlink()
+            new_name = name if name == '.gitkeep' else name.upper()
+            self.write(self.local, 'spaces/me/kb/' + new_name, 'untracked')
+        self.advance()
+        self.update()
+        self.commit(self.local)
+        self.advance('new-code.txt')
+        self.update()
+
+    def test_untracked_programs_unknown_and_double_extensions_block(self):
+        self.advance()
+        for suffix in ('exe', 'CMD', 'bat', 'Ps1', 'sh', 'py', 'vbs', 'zip', 'js'):
+            with self.subTest(suffix=suffix):
+                path = 'spaces/me/kb/nested/保留.pdf.' + suffix
+                self.write(self.local, path, 'fixture')
+                self.update(False)
+                (self.local / path).unlink()
+        self.update()
+
+    def test_link_mode_in_private_commit_is_not_a_document(self):
+        self.advance()
+        # Use the Git index so the test does not need Windows symlink privileges.
+        blob = self.git(self.local, 'rev-parse', 'HEAD:' + PROFILE).strip().decode('ascii')
+        self.git(self.local, 'update-index', '--add', '--cacheinfo', '120000', blob,
+                 'spaces/me/kb/link.pdf')
+        self.git(self.local, 'commit', '-m', 'link fixture')
+        self.update(False)
+
     def test_private_script_and_executable_bit_are_not_notes(self):
         self.advance()
         self.write(self.local,"spaces/me/kb/templates/bad.ps1","not a template")

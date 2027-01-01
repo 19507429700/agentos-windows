@@ -16,21 +16,33 @@ URL = 'https://github.com/19507429700/agentos-' + SYSTEM + '.git'
 FIRST = '78bbe66500c3c8b65091adacdefcc28226bfbaa1' if WIN else '5aaf197ce99899003204e5e447b9ef01d7184a58'
 BEFORE = '88bba0e67dd077045fe8701be6d48a4cbd360521' if WIN else '73017b798971a98e532c213d27fcb2ebcb87e62f'
 BOOT = r'''& {
+  $ErrorActionPreference='Stop'
+  $PSNativeCommandUseErrorActionPreference=$false
+  $rc=$null
   $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
   $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
   try {
     foreach($n in 1..3) {
       git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=100 -c http.lowSpeedTime=20 clone -q --single-branch -b main https://github.com/19507429700/agentos-windows.git "$tmp\$n"
-      if ($LASTEXITCODE -eq 0) { & "$tmp\$n\Team-Update.cmd" bootstrap; return }
+      if ($LASTEXITCODE -eq 0) { & "$tmp\$n\Team-Update.cmd" bootstrap; $rc=$LASTEXITCODE; break }
       if ($n -lt 3) { Start-Sleep -Seconds $n }
     }
-    throw 'GitHub 连接失败，未更新。请使用管理员核验的离线备用方式。'
+    if ($null -eq $rc) { throw 'GitHub 连接失败，未更新。请使用管理员核验的离线备用方式。' }
   } finally {
     $dir.Refresh()
     if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
   }
+  $global:LASTEXITCODE=$rc
+  if ($rc -ne 0) {
+    $argvPS=[Environment]::GetCommandLineArgs()
+    if ($argvPS -match '^-(c|command|e|enc|encodedcommand|f|file|noninteractive)$' -and !($argvPS -match '^-noexit$')) { exit $rc }
+    throw "更新尚未完成，退出码 $rc，请看上方提示。"
+  }
 }'''
 OFFLINE = r'''& {
+  $ErrorActionPreference='Stop'
+  $PSNativeCommandUseErrorActionPreference=$false
+  $rc=$null
   $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
   $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
   try {
@@ -43,9 +55,16 @@ OFFLINE = r'''& {
     git -C "$tmp\repo" checkout -q --detach $hash
     if ($LASTEXITCODE -ne 0) { throw '离线解包失败' }
     & "$tmp\repo\Team-Update.cmd" bootstrap
+    $rc=$LASTEXITCODE
   } finally {
     $dir.Refresh()
     if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  }
+  $global:LASTEXITCODE=$rc
+  if ($rc -ne 0) {
+    $argvPS=[Environment]::GetCommandLineArgs()
+    if ($argvPS -match '^-(c|command|e|enc|encodedcommand|f|file|noninteractive)$' -and !($argvPS -match '^-noexit$')) { exit $rc }
+    throw "更新尚未完成，退出码 $rc，请看上方提示。"
   }
 }'''
 UPDATE = r'''& "$env:USERPROFILE\AgentOS\Team-Update.cmd"'''
@@ -107,7 +126,9 @@ class LegacyCommands(unittest.TestCase):
         self.start = self.git(self.local, 'rev-parse', 'HEAD')
 
     def launch(self, command):
-        args = (['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command + '; exit $LASTEXITCODE']
+        # Exercise both published blocks verbatim. A trailer can mask a lost exit code.
+        script = command if command in (BOOT, OFFLINE) else command + '; exit $LASTEXITCODE'
+        args = (['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script]
                 if WIN else [BASH, '-c', command])
         return subprocess.run(args, cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
@@ -142,6 +163,25 @@ class LegacyCommands(unittest.TestCase):
             self.assertNotIn('--depth 1', doc)
         fallback=(ROOT/'docs/member-offline.md').read_text('utf8')
         self.assertIn('~~~'+('powershell' if WIN else 'bash')+'\n'+OFFLINE+'\n~~~',fallback)
+
+    def test_documented_blocks_clean_temp_and_return_exact_child_exit(self):
+        # A local synthetic remote makes success, failure and partial deterministic.
+        entry = self.team/'Team-Update.cmd'
+        entry.write_bytes(b'@echo off\r\nif not "%~1"=="bootstrap" exit /b 99\r\nexit /b %FIXTURE_RC%\r\n')
+        self.git(self.team, 'add', '--', entry.name)
+        self.git(self.team, 'commit', '-qm', 'exit code fixture')
+        data = self.home/'fixture offline.bundle'
+        self.git(self.team, 'bundle', 'create', str(data), 'refs/heads/main')
+        self.env.update(AGENTOS_UPDATE_BUNDLE=str(data),
+                        AGENTOS_UPDATE_COMMIT=self.git(self.team, 'rev-parse', 'HEAD'),
+                        AGENTOS_UPDATE_SHA256=hashlib.sha256(data.read_bytes()).hexdigest())
+        for name, block in [('online', BOOT), ('offline', OFFLINE)]:
+            for code in (1, 4, 0):
+                with self.subTest(source=name, code=code):
+                    self.env['FIXTURE_RC'] = str(code)
+                    run = self.launch(block)
+                    self.assertEqual(run.returncode, code, run.stdout[-600:])
+                    self.assertFalse(any(self.home.glob('AgentOS-*')))
 
     def test_no_runtime_is_not_a_complete_install(self):
         self.prepare()

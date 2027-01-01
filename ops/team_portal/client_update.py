@@ -19,8 +19,8 @@ JOB = re.compile('[0-9a-f]{32}')
 REASONS = {'network', 'changes', 'unsupported', 'timeout', 'verify', 'error'}
 # Pin the shipped entry points, including the PS5.1 BOM. Ignore only Git CRLF conversion.
 SCRIPTS = {
-    'Windows': ('ops/windows/team_update.ps1', 'd80cb77f9e1828cd9dc17f091230e59c17536917722647790b96350b741354d6'),
-    'macOS': ('Team-Update.command', '7adb1313167cd5e204cf73a38aa8d016d297034477fb9137964af2b837df0883'),
+    'Windows': ('ops/windows/team_update.ps1', '433e386e5d8a18d956f7602950edf81a95b6e97002f7ab4808f878f34668b2ac'),
+    'macOS': ('Team-Update.command', '1f9106dc0a7b4d9c7bce101b0395ba23945a609c3849bc916e3b909ddbcc7d0c'),
 }
 
 

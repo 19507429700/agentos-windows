@@ -100,6 +100,14 @@ class LegacyCommands(unittest.TestCase):
             self.assertTrue((self.local/name).is_file())
         self.intact()
 
+    def test_manual_and_ai_guides_use_the_exercised_commands(self):
+        for filename in ('member-setup.md', 'member-ai.md'):
+            doc = (ROOT / 'docs' / filename).read_text('utf8')
+            commands = [part.splitlines()[1] for part in doc.split('~~~')[1::2]
+                        if part.startswith('powershell' if WIN else 'bash')]
+            self.assertEqual(commands, [BOOT, UPDATE, CLOUD, CLOUD + ' check'])
+            self.assertNotIn('--depth 1', doc)
+
     def test_oldest_install_and_repeated_daily_update(self):
         self.prepare()
         self.success(BOOT)

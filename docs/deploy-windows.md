@@ -1,4 +1,4 @@
-> 本页用于本机安装。已安装的团队成员看[单行接入与更新](member-setup.md)。日常只用 `Team-Update`，无需重装。
+> 本页用于本机安装。已安装的团队成员看[成员手动操作](member-setup.md)。日常只用 `Team-Update`，无需重装。
 
 # AgentOS 部署指南：Windows
 
@@ -406,7 +406,7 @@ powershell -ExecutionPolicy Bypass -File ops\windows\install.ps1
 
 ### 可选　接入飞书
 
-普通资料同步、云端复盘、本地回传和微信采集都可以跳过本节。**已迁移成功的成员无需重做。** 客户端 3.2.5 默认保留原有设置。要迁移本机机器人，请在绑定后按[单独选配](member-setup.md#单独选配)运行 `Team-Cloud.cmd bot`。 打开网站「设置 → 飞书通知」，看到「已验证本人接收身份」就跳过下面 4 步。验证后才能点「飞书云文档 → 连接个人飞书」。
+普通资料同步、云端复盘、本地回传和微信采集都可以跳过本节。**已迁移成功的成员无需重做。** 日常更新默认保留原有设置。要迁移本机机器人，请在绑定后按[单独选配](team-cloud.md#单独选配)运行 `Team-Cloud.cmd bot`。 打开网站「设置 → 飞书通知」，看到「已验证本人接收身份」就跳过下面 4 步。验证后才能点「飞书云文档 → 连接个人飞书」。
 
 1. **找应用凭据。** 应用管理员或有权限的开发者用本人企业账号登录[飞书开放平台](https://open.feishu.cn/app)，选对应的企业自建应用，进「基础信息 → 凭证与基础信息」查看 App ID 和 App Secret。找不到请联系负责人协助，不要互发密钥、发给 AI 或截图。
 2. **找自己的 Open ID。** 在[飞书 API 调试台](https://open.feishu.cn/api-explorer)选同一应用，找带 `user_id_type` 的接口，在「查询参数」选 `open_id` →「复制 open_id」→ 选本人 →「复制成员 ID」。应以 `ou_` 开头，换应用后会变。[查看飞书图解](https://open.feishu.cn/document/faq/trouble-shooting/how-to-obtain-openid)
@@ -586,15 +586,9 @@ py ops\push_kb.py
 - 微信要 **4.0 以上**（「设置 → 关于微信」看版本号），取钥匙时电脑上**登录着、开着**。
 - 微信**退出登录、或者更新版本**之后，钥匙可能失效，重跑一次 13.2 就行。
 
-### 13.1 拉更新
+### 13.1 更新本机程序
 
-在项目文件夹里：
-
-```powershell
-git pull --no-rebase --no-edit upstream main
-```
-
-`--no-rebase` 的意思：你这边有知识库备份的提交、模板也有新提交时，用「合并」的方式把两边接起来（不加的话新版 git 会报「Need to specify how to reconcile divergent branches」）。`--no-edit` 的意思：你这边有自己的提交（比如每天 03:00 的知识库备份）时，拉更新要把两边合并，git 会自动写好合并说明，不再弹出编辑器。万一还是进了一个满屏 `~` 的编辑器，按 `Esc`，输入 `:wq`，回车就出来了。
+已安装的电脑先按[成员手动操作](member-setup.md)选择 A 或 B，看到 `UPDATE OK` 后继续。无需重新配置云端。
 
 ### 13.2 取微信的钥匙
 
@@ -754,11 +748,7 @@ $env:IFLYREC_WINDOW_DAYS=3650; $env:IFLYREC_MAX_PER_RUN=200; py ops\collect_ifly
 之前已经按本教程装好、能用的，按下面做，**原来的配置、钥匙、知识库都不用动**。不用讯飞录音笔的跳过第 4 步；不用写飞书文档的跳过第 1、3 步。
 
 1. **补开飞书权限**：第九步的权限清单新加了最后三项。到开放平台 → 你自己的应用 → 权限管理 → 开通权限，切到「用户身份权限」，搜索并勾上 `docx:document`、`docx:document.block:convert`、`docs:document.media:upload`，点「确认开通权限」。都是免审权限，开通就生效。
-2. **拉更新**，在项目文件夹里：
-
-```powershell
-git pull --no-rebase --no-edit upstream main
-```
+2. **更新程序**　按[成员手动操作](member-setup.md)选择 A 或 B，完成后回到项目文件夹。
 
 3. **重新授权**：
 
@@ -790,17 +780,7 @@ powershell -ExecutionPolicy Bypass -File ops\windows\install.ps1
 - **日志**都在 `C:\Users\你的用户名\.agentos\logs\`：`bridge.log`（机器人）、`collect-mail.log`、`daily-review.log` 等。
   用 PowerShell 看日志要加 `-Encoding UTF8`，不然中文是乱码，比如 `Get-Content $HOME\.agentos\logs\bridge.log -Tail 50 -Encoding UTF8`；用记事本打开也可以。
 - **机器人没反应**：先看 `bridge.log` 最后几行；再跑 `py ops\check_agent.py` 看底座通不通。
-- **拉更新**（模板有新版本时），**每次都是这两条**：
-
-```powershell
-git pull --no-rebase --no-edit upstream main
-```
-
-```powershell
-powershell -ExecutionPolicy Bypass -File ops\windows\install.ps1
-```
-
-  第二条是重跑安装脚本，可以放心重复运行：新加的 Python 包会装上，新加的定时任务会装上，飞书机器人也会重启、换上新代码。已经装好的部分原样保留，配置、钥匙、知识库都不动。你不用自己判断这次更新改了什么。
+- **日常更新**　已安装的电脑按[成员手动操作](member-setup.md)选择 A 或 B。仅更新程序无需重跑安装脚本或重新接入。连接 GitHub 失败先核对网络，遇到冲突保留原目录。
 - **只重启飞书机器人**（改了 bridge.env 里的设置、机器人卡住时），这条更快：
 
 ```powershell

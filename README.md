@@ -2,15 +2,16 @@
 
 [打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 
-**[客户端 3.2.8｜个人程序更新、飞书降频与首次接入](docs/member-setup.md)**
+**[成员手动操作](docs/member-setup.md) · [交给 AI 操作](docs/member-ai.md)**
 
-只用网页直接登录。需要自动同步电脑上的聊天时，在原安装目录操作。
+只用网页可直接登录。已安装团队版的电脑看下表，选择一项即可。
 
 | 场景 | 操作 |
 | --- | --- |
-| 已安装，首次接入或补开复盘和回传 | 按[单行接入指南](docs/member-setup.md)更新并打开 `Team-Cloud.cmd`。本人在复盘提示输入一次 `Y` 或 `YES` 同意，`N` 仅同步 |
-| 已安装，只更新程序 | [查看更新办法](docs/member-setup.md#已正常接入只做日常更新)。无需重新绑定 |
-| 选配飞书文档、GitHub 私有备份或迁移机器人 | 保留原设置无需操作。更改时只运行[对应命令](docs/member-setup.md#单独选配) |
+| 旧版没有入口或更新被个人笔记拦住 | 用[手动版 A](docs/member-setup.md)一次补齐两个文件并完成本机更新 |
+| 只更新程序，包括未绑定的电脑 | 用[手动版 B](docs/member-setup.md)运行 `Team-Update.cmd`，无需重新绑定 |
+| 接入云端或补开复盘、回传 | 完成本机更新后用[手动版 C](docs/member-setup.md)运行 `Team-Cloud.cmd` |
+| 选配飞书文档、GitHub 备份或迁移机器人 | 沿用原设置无需操作。更改时按[单独选配](docs/team-cloud.md#单独选配)操作 |
 | 新电脑需要本机采集 | 查看[Windows 安装指南](docs/deploy-windows.md) |
 
 ## 仅供维护本机独立版
@@ -56,7 +57,7 @@ ops\windows\          安装脚本 install.ps1、识字脚本 ocr.ps1
 - 填或改钥匙：`py ops\set_key.py <bridge|mail|agent|healthchecks> <名字> [值]`
 - 检查底座：`py ops\check_agent.py`
 - 重启飞书机器人：`py ops\deploy.py`
-- 拉更新：`git pull --no-rebase --no-edit upstream main`，再 `py ops\deploy.py`
+- [更新本机程序](docs/member-setup.md)　使用 `Team-Update.cmd`，仅需接入云端时运行 `Team-Cloud.cmd`。
 - 手动补写某天的复盘：`py ops\daily_review.py 2026-11-09`
 - 手动备份知识库：`py ops\push_kb.py`
 - 离线测试：`py -m unittest ops\test_windows.py ops\test_extract_text.py ops\test_d2.py`

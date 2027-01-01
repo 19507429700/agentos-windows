@@ -1,6 +1,6 @@
 # AgentOS · Windows
 
-> **3.2.10 更新提示**　很早的版本或只核对过 Git 提交的电脑先按[成员教程 A](docs/member-setup.md)补齐并核对运行环境。首次接入前由管理员确认飞书额度接口已开放给本人设备。已绑定不用重复接入。
+> **电脑端 3.2.10**　首次升级或缺少入口请用[成员教程 A](docs/member-setup.md#a-旧版一次补齐)。以后日常更新只用 Team-Update。已绑定的电脑无需重新接入。网站若仍提供 3.2.8 下载，请使用本页教程。
 
 [打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 

@@ -85,6 +85,18 @@ class WebUpdateTests(unittest.TestCase):
         self.assertEqual(report['failed'], 0)
         self.assertEqual(locked, [True, True])
 
+    def test_unattended_environment_is_official_only(self):
+        with patch.dict(os.environ, {'AGENTOS_UPDATE_BUNDLE': 'untrusted',
+                                     'AGENTOS_UPDATE_COMMIT': '1' * 40,
+                                     'AGENTOS_UPDATE_OFFICIAL_ONLY': '0',
+                                     'GIT_ALLOW_PROTOCOL': 'file',
+                                     'GIT_CONFIG_COUNT': '0', 'BASH_ENV': 'untrusted'}):
+            env = cu._environment()
+        self.assertEqual(env['GIT_ALLOW_PROTOCOL'], 'https')
+        self.assertEqual(env.get('AGENTOS_UPDATE_OFFICIAL_ONLY'), '1')
+        for key in ('AGENTOS_UPDATE_BUNDLE', 'AGENTOS_UPDATE_COMMIT', 'BASH_ENV'):
+            self.assertNotIn(key, env)
+
     def test_invalid_reply_never_runs(self):
         with patch.object(cu, '_update') as update:
             for reply in [{}, None, 'x', {'job': 7}, {'job': 'x' * 32}, {'job': '../file'},
@@ -206,14 +218,85 @@ class RealUpdateTests(unittest.TestCase):
             launch.assert_not_called()
 
     def test_local_pinned_mirror_cannot_replace_official_release(self):
-        if PLATFORM == 'Windows':
-            self.fx.git(self.fx.local, 'config', 'agentos.mirrorUrl', 'https://other.example/old')
-            with patch.object(cu, '_launch') as launch:
-                self.assertEqual(cu._update(PLATFORM, dr.VERSION)[1], 'verify')
-                launch.assert_not_called()
-        else:
-            # This platform has no mirror option.
-            self.assertNotIn(b'mirrorUrl', (self.fx.local / fixture.ENTRY).read_bytes())
+        # Test the real local Git config on BOTH platforms, including a matching pin.
+        fx = self.fx
+        target = fx.git(fx.team, 'rev-parse', 'HEAD').strip().decode('ascii')
+        before = fx.git(fx.local, 'rev-parse', 'HEAD')
+        with patch.object(cu, '_launch') as launch:
+            for pin in (None, '0' * 40, target):
+                with self.subTest(pin=pin):
+                    fx.git(fx.local, 'config', '--local', 'agentos.mirrorUrl', 'https://other.example/old')
+                    if pin:
+                        fx.git(fx.local, 'config', '--local', 'agentos.mirrorCommit', pin)
+                    self.assertEqual(cu._update(PLATFORM, dr.VERSION), ('failed', 'verify', dr.VERSION))
+                    launch.assert_not_called()
+                    self.assertEqual(fx.git(fx.local, 'rev-parse', 'HEAD'), before)
+
+    def test_web_update_preserves_allowed_private_changes_before_and_after_merge(self):
+        fx = self.fx
+        names = ['资料 1.' + s for s in
+                 'md txt csv json pdf doc docx xls xlsx ppt pptx png jpg jpeg gif webp svg'.split()]
+        names.append('.gitkeep')
+        for name in names:
+            fx.write(fx.local, 'spaces/me/kb/已备份/' + name, 'first')
+            fx.write(fx.local, 'spaces/me/kb/已删除/' + name, 'old')
+        private = fx.commit(fx.local)
+        for name in names:
+            fx.write(fx.local, 'spaces/me/kb/已备份/' + name, 'new text')
+            (fx.local / 'spaces/me/kb/已删除' / name).unlink()
+            fx.write(fx.local, 'spaces/me/kb/' + (name if name == '.gitkeep' else name.upper()), 'new')
+
+        def snapshot():
+            return {p: p.read_bytes() for p in (fx.local / 'spaces').rglob('*') if p.is_file()}
+
+        before = snapshot()
+        status = fx.git(fx.local, 'status', '--porcelain', '-uall')
+        self.assertEqual(self.update(), ('updated', '', NEXT))
+        fx.git(fx.local, 'merge-base', '--is-ancestor', private, 'HEAD')
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(fx.git(fx.local, 'status', '--porcelain', '-uall'), status)
+        with patch.object(dr, 'VERSION', NEXT):
+            self.assertEqual(self.update(), ('current', '', NEXT))
+
+    def test_unsafe_worktree_or_index_must_stop_before_launch(self):
+        fx = self.fx
+        before = fx.git(fx.local, 'rev-parse', 'HEAD')
+        with patch.object(cu, '_launch') as launch:
+            for suffix in ('exe', 'CMD', 'bat', 'pS1', 'sh', 'py', 'js', 'zip', 'gitkeep'):
+                with self.subTest(suffix=suffix):
+                    name = 'spaces/me/kb/code.pdf.' + suffix
+                    fx.write(fx.local, name, 'untracked')
+                    self.assertEqual(cu._update(PLATFORM, dr.VERSION), ('failed', 'changes', dr.VERSION))
+                    (fx.local / name).unlink()
+            if PLATFORM == 'macOS':
+                path = fx.local / 'spaces/me/kb/可疑.pdf'
+                path.symlink_to(fx.local / 'app.txt')
+                self.assertEqual(cu._update(PLATFORM, dr.VERSION)[1], 'changes')
+                path.unlink()
+                path.write_bytes(b'data')
+                path.chmod(0o755)
+                self.assertEqual(cu._update(PLATFORM, dr.VERSION)[1], 'changes')
+                path.unlink()
+            fx.git(fx.local, 'add', '--', fixture.PROFILE)
+            self.assertEqual(cu._update(PLATFORM, dr.VERSION)[1], 'changes')
+            launch.assert_not_called()
+        self.assertEqual(fx.git(fx.local, 'rev-parse', 'HEAD'), before)
+
+    def test_even_successful_launcher_cannot_certify_unsafe_private_commit(self):
+        fx = self.fx
+        fx.git(fx.local, 'fetch', fx.team.as_uri(), 'main')
+        target = fx.git(fx.local, 'rev-parse', 'FETCH_HEAD').strip()
+        # Bring the real target in, leaving an executable-marked private Markdown file.
+        fx.git(fx.local, 'merge', '--ff-only', 'FETCH_HEAD')
+        if PLATFORM == 'macOS':
+            (fx.local / fixture.PROFILE).chmod(0o755)
+        fx.git(fx.local, 'add', '--', fixture.PROFILE)
+        fx.git(fx.local, 'update-index', '--chmod=+x', fixture.PROFILE)
+        fx.git(fx.local, 'commit', '-m', 'unsafe mode')
+        with patch.object(dr, 'VERSION', NEXT), patch.object(
+                cu, '_launch', return_value=(0, b'UPDATE OK ' + target)) as launch:
+            self.assertEqual(cu._update(PLATFORM, dr.VERSION), ('failed', 'verify', NEXT))
+            launch.assert_called_once()
 
     def test_zero_exit_without_target_is_not_success(self):
         self.fx.git(self.fx.local, 'fetch', self.fx.team.as_uri(), 'main')

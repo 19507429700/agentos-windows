@@ -252,6 +252,10 @@ class TeamUpdateTests(unittest.TestCase):
         self.git(self.local,"config","--local","agentos.mirrorCommit","0"*40)
         self.update(False)
         self.git(self.local,"config","--local","agentos.mirrorCommit",self.git(self.team,"rev-parse","HEAD").strip().decode())
+        # Even a correctly pinned mirror is forbidden to unattended clients.
+        self.env["AGENTOS_UPDATE_OFFICIAL_ONLY"] = "1"
+        self.update(False)
+        del self.env["AGENTOS_UPDATE_OFFICIAL_ONLY"]
         self.update()
 
     def test_up_to_date(self):

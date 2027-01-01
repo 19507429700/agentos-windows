@@ -6,8 +6,23 @@ permissions:
   contents: read
 jobs:
   sync:
+    name: Windows / ${{ matrix.suite }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    # A complete legacy or updater suite alone can take ten minutes on a hosted VM.
+    # Isolate checkouts, retain subprocess deadlines and let every suite finish.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: legacy
+            modules: test_legacy_upgrade
+          - suite: updater
+            modules: test_team_update
+          - suite: web
+            modules: test_client_update
+          - suite: sync
+            modules: test_windows_runtime test_onboarding test_team_portal_delta_client test_device_round test_approval_cleanup test_dialogue_continuity test_collect_ai_chats test_ai_chat_local test_windows_team_cloud test_windows_team_status test_d2.CollectFeishuTest test_feishu_flow test_feishu_budget test_feishu_migration_errors test_feishu_snapshots test_feishu_write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -16,6 +31,25 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Measure process startup inside the isolated updater fixture
+        if: matrix.suite == 'updater'
+        working-directory: ops
+        shell: python
+        run: |
+          import os, subprocess, sys, time
+          sys.path.insert(0, os.getcwd())
+          from test_team_update import TeamUpdateTests
+          fixture = TeamUpdateTests()
+          try:
+              fixture.setUp()
+              for cmd in (['git', '--version'],
+                          ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'exit 0']):
+                  start = time.perf_counter()
+                  subprocess.run(cmd, cwd=fixture.local.parent, env=fixture.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, check=True, timeout=60)
+                  print(f'{cmd[0]} isolated startup: {time.perf_counter() - start:.3f}s', flush=True)
+          finally:
+              fixture.doCleanups()
       - name: Verify sync and local recovery using fixtures
         working-directory: ops
-        run: python -B -X utf8 -m unittest -v test_legacy_upgrade test_windows_runtime test_team_update test_client_update test_onboarding test_team_portal_delta_client test_device_round test_approval_cleanup test_dialogue_continuity test_collect_ai_chats test_ai_chat_local test_windows_team_cloud test_windows_team_status test_d2.CollectFeishuTest test_feishu_flow test_feishu_budget test_feishu_migration_errors test_feishu_snapshots test_feishu_write
+        run: python -B -X utf8 -m unittest -v --durations 0 ${{ matrix.modules }}

@@ -152,6 +152,8 @@ if ($Bootstrap) {
         if($attempt -lt 3){Start-Sleep -Seconds $attempt}
     }
     if(!$target){
+        # Web updates may never fall back to a local mirror, even if config changes mid-fetch.
+        if ($env:AGENTOS_UPDATE_OFFICIAL_ONLY -eq '1') {throw 'GitHub 连接失败，网页更新只使用原仓库，未合并。'}
         $mirror=git config --local --get agentos.mirrorUrl
         $pin=git config --local --get agentos.mirrorCommit
         if(!$mirror -or $mirror -notmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[\w./-]+$' -or !$pin -or $pin -notmatch '^[0-9a-f]{40}$'){

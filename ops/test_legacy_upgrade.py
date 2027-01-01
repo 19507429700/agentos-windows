@@ -1,5 +1,6 @@
 """Run the documented member commands against actual old Git history in a disposable home."""
 import os
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,39 @@ SUFFIX = '.cmd' if WIN else '.command'
 URL = 'https://github.com/19507429700/agentos-' + SYSTEM + '.git'
 FIRST = '78bbe66500c3c8b65091adacdefcc28226bfbaa1' if WIN else '5aaf197ce99899003204e5e447b9ef01d7184a58'
 BEFORE = '88bba0e67dd077045fe8701be6d48a4cbd360521' if WIN else '73017b798971a98e532c213d27fcb2ebcb87e62f'
-BOOT = r'''$t="$env:TEMP\AgentOS-$(New-Guid)"; git -c http.version=HTTP/1.1 clone -q --single-branch -b main https://github.com/19507429700/agentos-windows.git $t; if ($LASTEXITCODE -eq 0) { & "$t\Team-Update.cmd" bootstrap }'''
+BOOT = r'''& {
+  $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
+  $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
+  try {
+    foreach($n in 1..3) {
+      git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=100 -c http.lowSpeedTime=20 clone -q --single-branch -b main https://github.com/19507429700/agentos-windows.git "$tmp\$n"
+      if ($LASTEXITCODE -eq 0) { & "$tmp\$n\Team-Update.cmd" bootstrap; return }
+      if ($n -lt 3) { Start-Sleep -Seconds $n }
+    }
+    throw 'GitHub 连接失败，未更新。请使用管理员核验的离线备用方式。'
+  } finally {
+    $dir.Refresh()
+    if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  }
+}'''
+OFFLINE = r'''& {
+  $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
+  $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
+  try {
+    $file=Get-Item -LiteralPath $env:AGENTOS_UPDATE_BUNDLE -ErrorAction Stop
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or $env:AGENTOS_UPDATE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $env:AGENTOS_UPDATE_SHA256) { throw '离线文件核验失败' }
+    git clone -q --no-checkout --single-branch -b main "$($file.FullName)" "$tmp\repo"
+    if ($LASTEXITCODE -ne 0) { throw '无法读取离线文件' }
+    $hash=git -C "$tmp\repo" rev-parse HEAD
+    if ($LASTEXITCODE -or $hash -cne $env:AGENTOS_UPDATE_COMMIT) { throw '离线提交与正式版本不符' }
+    git -C "$tmp\repo" checkout -q --detach $hash
+    if ($LASTEXITCODE -ne 0) { throw '离线解包失败' }
+    & "$tmp\repo\Team-Update.cmd" bootstrap
+  } finally {
+    $dir.Refresh()
+    if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  }
+}'''
 UPDATE = r'''& "$env:USERPROFILE\AgentOS\Team-Update.cmd"'''
 CLOUD = r'''& "$env:USERPROFILE\AgentOS\Team-Cloud.cmd"'''
 BASH = '/bin/bash' if os.name != 'nt' else str(Path(shutil.which('git')).parent.parent / 'bin/bash.exe')
@@ -89,8 +122,8 @@ class LegacyCommands(unittest.TestCase):
 
     def success(self, command):
         run = self.launch(command)
-        self.assertEqual(run.returncode, 0, run.stdout[-1200:])
-        self.assertEqual(run.stdout.count(b'UPDATE OK'), 1, run.stdout[-1200:])
+        self.assertEqual(run.returncode, 4, run.stdout[-1200:])
+        self.assertEqual(run.stdout.count(b'UPDATE PARTIAL'), 1, run.stdout[-1200:])
         self.assertIn(self.target.encode(), run.stdout)
         self.assertNotIn(b'SETUP CONFIGURED', run.stdout)
         self.git(self.local, 'merge-base', '--is-ancestor', self.target, 'HEAD')
@@ -103,10 +136,58 @@ class LegacyCommands(unittest.TestCase):
     def test_manual_and_ai_guides_use_the_exercised_commands(self):
         for filename in ('member-setup.md', 'member-ai.md'):
             doc = (ROOT / 'docs' / filename).read_text('utf8')
-            commands = [part.splitlines()[1] for part in doc.split('~~~')[1::2]
+            commands = ["\n".join(part.splitlines()[1:]).strip() for part in doc.split('~~~')[1::2]
                         if part.startswith('powershell' if WIN else 'bash')]
             self.assertEqual(commands, [BOOT, UPDATE, CLOUD, CLOUD + ' check'])
             self.assertNotIn('--depth 1', doc)
+        fallback=(ROOT/'docs/member-offline.md').read_text('utf8')
+        self.assertIn('~~~'+('powershell' if WIN else 'bash')+'\n'+OFFLINE+'\n~~~',fallback)
+
+    def test_no_runtime_is_not_a_complete_install(self):
+        self.prepare()
+        run = self.launch(BOOT)
+        self.assertNotEqual(run.returncode,0,run.stdout[-450:])
+        self.assertIn(b'UPDATE PARTIAL',run.stdout)
+        self.assertNotIn(b'UPDATE OK',run.stdout)
+        self.assertTrue((self.local / LEGACY[0]).is_file())
+        self.intact()
+
+    def test_bootstrap_custom_install_and_no_temp_checkout(self):
+        self.local=self.home/'other directory'/'自定义 AgentOS'
+        self.local.parent.mkdir()
+        self.prepare('502cfe6cd0c590232c8f84e7304f9f450c2a8f52' if WIN else FIRST)
+        self.env['AGENTOS_INSTALL_DIR']=str(self.local)
+        self.success(BOOT)
+        self.assertFalse(any(self.home.glob('AgentOS-*' if WIN else 'AgentOS.*')))
+
+    def test_no_network_retry_without_merge_and_temp_cleanup(self):
+        self.prepare()
+        self.git(self.work,'config','--global','--unset-all','url.'+self.team.as_uri()+'.insteadOf')
+        self.git(self.work,'config','--global','url.'+(self.work/'unreachable').as_uri()+'.insteadOf',URL)
+        trace=self.work/'trace.log'
+        self.env['GIT_TRACE']=trace.as_posix()
+        out=self.launch(BOOT)
+        self.assertNotEqual(out.returncode,0,out.stdout[-420:])
+        self.assertEqual(self.git(self.local,'rev-parse','HEAD'),self.start)
+        self.assertEqual(trace.read_bytes().count(b'built-in: git clone '),3)
+        self.assertFalse(any(self.home.glob('AgentOS-*' if WIN else 'AgentOS.*')))
+        self.intact()
+
+    def test_original_offline_bootstrap_rejects_bad_hash_and_commit(self):
+        self.prepare()
+        data=self.home/'official offline.bundle'
+        self.git(self.team,'bundle','create',str(data),'refs/heads/main')
+        self.env['AGENTOS_UPDATE_BUNDLE']=str(data)
+        self.env['AGENTOS_UPDATE_COMMIT']=self.target
+        self.env['AGENTOS_UPDATE_SHA256']='a'*64
+        self.assertNotEqual(self.launch(OFFLINE).returncode,0)
+        self.env['AGENTOS_UPDATE_SHA256']=hashlib.sha256(data.read_bytes()).hexdigest()
+        self.env['AGENTOS_UPDATE_COMMIT']='e'*40
+        self.assertNotEqual(self.launch(OFFLINE).returncode,0)
+        self.assertEqual(self.git(self.local,'rev-parse','HEAD'),self.start)
+        self.env['AGENTOS_UPDATE_COMMIT']=self.target
+        self.success(OFFLINE)
+        self.assertFalse(any(self.home.glob('AgentOS-*' if WIN else 'AgentOS.*')))
 
     def test_oldest_install_and_repeated_daily_update(self):
         self.prepare()
@@ -122,6 +203,19 @@ class LegacyCommands(unittest.TestCase):
         self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), head)
         self.assertEqual(self.git(self.local, 'diff', '--name-only', self.target, '--', 'spaces/me/kb/profile.md'), 'spaces/me/kb/profile.md')
 
+    def test_cmd_never_waits_for_key_on_open_pipe(self):
+        self.prepare()
+        for entry in LEGACY:
+            (self.local/entry).write_bytes((ROOT/entry).read_bytes())
+        for args in ([str(self.local/LEGACY[0]),"check"], [str(self.local/LEGACY[1])]):
+            with subprocess.Popen(args, cwd=self.work, stdin=subprocess.PIPE, env=self.env,
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as child:
+                try:
+                    self.assertNotEqual(child.wait(timeout=15),0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
     def test_upgrade_in_place_keeps_old_cmd_return_offset(self):
         previous = self.git(ROOT, 'show', BEFORE + ':Team-Update.cmd')
         for sep in ('\n', '\r\n'):

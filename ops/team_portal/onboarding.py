@@ -1,5 +1,6 @@
 """Explicit member consent and read-only checks. Never answer a prompt for a member."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -8,6 +9,11 @@ from .sync_client import device_lock, request
 
 NEEDS_OWNER = '待本人确认。请在本人可交互的终端打开 Team-Cloud，不能用管道代填。'
 CHOICES = ('configured', 'declined', 'pending', 'failed')
+
+
+def needs_feishu_budget():
+    # The collector uses this file for the current login. Only test existence.
+    return os.path.lexists(Path.home()/'.agentos/feishu_user_token.json')
 
 
 def require_terminal():
@@ -46,6 +52,22 @@ def status(p):
     return 'configured' if (root/'state.json').is_file() else 'pending'
 
 
+def _receipt(p):
+    try:
+        data = json.loads((nb.home(p)/'setup.json').read_text('utf8'))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, OSError, TypeError, KeyError):
+        return {}
+
+
+def round_result(p, result):
+    """Do not hide an actual failure under a first-round grace period."""
+    receipt = _receipt(p)
+    if receipt.get('await_since') and result in ('failed', 'paused', 'ok'):
+        receipt.pop('await_since')
+        nb.save(nb.home(p)/'setup.json', receipt)
+
+
 def inspect(p, scheduler):
     """Do not start sync, pull notes, change settings or contact a model."""
     from .device_round import digest, VERSION
@@ -64,21 +86,36 @@ def inspect(p, scheduler):
     print('云端复盘', '已开启' if active else '已暂停' if review.get('imported') else '未移交', '云端笔记', review['count'])
     state = nb.home(p)/'state.json'
     ready = False
+    intact_partial = False
     if state.is_file():
         data = json.loads(state.read_text('utf8'))
         known = data['known']
         intact = sum(matches(state.parent,k,v) for k,v in known.items())
+        intact_partial = not data.get('conflicts') and intact == len(known)
         ready = bool(review.get('imported') and not data.get('conflicts')
                      and data.get('stamp') == [review['updated'], review['count']]
                      and intact == len(known) == review['count'])
         print('本地回传', '副本一致' if ready else '待核对或有冲突', intact, '/', review['count'], '页')
     else:
         print('本地回传 未配置')
+    if needs_feishu_budget():
+        if request(p, '/api/storage/health').get('feishu_device_budget') is not True:
+            print('CHECK INCOMPLETE  网站尚未确认飞书额度接口的设备权限。普通同步和复盘见上方，无需重绑。')
+            return 2
+        print('飞书设备额度接口 已开放，实际采集结果请看采集日志。')
+    since = _receipt(p).get('await_since')
+    if (last is None and status(p)=='configured' and active and sync['enabled']
+            and scheduler == 'enabled' and intact_partial
+            and type(since) in (int, float) and 0 <= time.time() - since < 1800):
+        if os.environ.get('AGENTOS_CHECK_WRAPPER') != '1':
+            print('WAITING FIRST SYNC  设置已完成，正在等本机首轮同步和回传。约 10 分钟后再检查，无需重复接入。')
+        return 3
     if not (status(p)=='configured' and active and sync['enabled'] and scheduler == 'enabled' and last
             and 0 <= time.time()-last <= 1800 and ready):
         print('CHECK INCOMPLETE  请在网站「同步范围」核对，首次接入或补授权请本人打开 Team-Cloud。')
         return 2
-    print('CHECK OK')
+    if os.environ.get('AGENTOS_CHECK_WRAPPER') != '1':
+        print('CHECK OK')
     return 0
 
 
@@ -93,7 +130,18 @@ def configure(p):
     state = root/'state.json'
     def record(choice):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        nb.save(root/'setup.json', {'setup':choice})
+        previous = _receipt(p)
+        receipt = {'setup':choice}
+        if choice == 'configured':
+            # Reopening setup must never reset the window or hide old failures.
+            if previous.get('setup') != 'configured':
+                from .device_round import digest
+                key = digest(p['user_id']+'\0'+p['device'])[:24]
+                if not sync.get('fleet', {}).get('last_success', {}).get(key):
+                    receipt['await_since'] = time.time()
+            elif 'await_since' in previous:
+                receipt['await_since'] = previous['await_since']
+        nb.save(root/'setup.json', receipt)
         return choice
 
     try:

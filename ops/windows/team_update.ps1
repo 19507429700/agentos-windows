@@ -3,9 +3,11 @@
 param([string]$InstallDir, [switch]$Bootstrap)
 $source='https://github.com/19507429700/agentos-windows.git'
 if ($Bootstrap) {
-    if ($PSBoundParameters.ContainsKey('InstallDir')) {throw '首次补齐仅支持默认安装目录。'}
     $seed=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-    $InstallDir=Join-Path $env:USERPROFILE 'AgentOS'
+    if (!$PSBoundParameters.ContainsKey('InstallDir')) {
+        $InstallDir=if ($env:AGENTOS_INSTALL_DIR) {$env:AGENTOS_INSTALL_DIR} else {Join-Path $env:USERPROFILE 'AgentOS'}
+    }
+    if (![IO.Path]::IsPathRooted($InstallDir)) {throw '请指定原安装目录的完整路径。'}
     if (!(Test-Path -LiteralPath (Join-Path $InstallDir '.git') -PathType Container) -or
         !(Test-Path -LiteralPath (Join-Path $InstallDir 'ops\collect_feishu.py') -PathType Leaf) -or
         ((Get-Item -LiteralPath $InstallDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -13,9 +15,18 @@ if ($Bootstrap) {
         throw '未找到可补齐的原 Git 安装。请保留原目录，不要在安装目录内运行 bootstrap。'
     }
     $origin=git -C $seed config --local --get remote.origin.url
-    if ($LASTEXITCODE -or $origin -cne $source) {throw '更新来源与 Windows 原仓库不符。'}
+    if ($LASTEXITCODE) {throw '无法确认更新来源。'}
+    $offline=$origin -cne $source
+    if ($offline) {
+        if (!$env:AGENTOS_UPDATE_BUNDLE -or $env:AGENTOS_UPDATE_COMMIT -cnotmatch '^[a-f0-9]{40}$' -or
+            $origin -notmatch '^[a-zA-Z]:[\\/]' -or $env:AGENTOS_UPDATE_BUNDLE -notmatch '^[a-zA-Z]:[\\/]') {throw '更新来源与 Windows 原仓库不符。'}
+        $artifact=Get-Item -LiteralPath $env:AGENTOS_UPDATE_BUNDLE -ErrorAction Stop
+        if ($artifact.PSIsContainer -or ($artifact.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            [IO.Path]::GetFullPath($origin) -ne $artifact.FullName) {throw '离线来源不一致。'}
+    }
     $expected=git -C $seed rev-parse --verify 'refs/remotes/origin/main^{commit}'
     if ($LASTEXITCODE -or $expected -notmatch '^[a-f0-9]{40}$') {throw '无法确认来源 main。'}
+    if ($offline -and $expected -cne $env:AGENTOS_UPDATE_COMMIT) {throw '离线提交不符，未合并。'}
     $seedHead=git -C $seed rev-parse --verify 'HEAD^{commit}'
     if ($LASTEXITCODE -or $expected -ne $seedHead) {throw '临时副本不是原仓库 main。'}
     git -C $seed diff --quiet HEAD -- Team-Cloud.cmd Team-Update.cmd ops/windows/team_update.ps1
@@ -33,13 +44,15 @@ if(!(Test-Path -LiteralPath '.git') -or (!$Bootstrap -and !(Test-Path -LiteralPa
 function Assert-AgentOSNotesOnly {
     param([string[]]$Revisions = @())
     $exclude = ':(top,glob,exclude)spaces/me/kb/**/*.[mM][dD]'
-    git diff --quiet --no-ext-diff --ignore-submodules=none @Revisions -- . $exclude
+    $templates=':(top,glob,exclude)spaces/me/kb/templates/**/*.[dD][oO][cC][xX]'
+    $keepers=':(top,glob,exclude)spaces/me/kb/**/.gitkeep'
+    git diff --quiet --no-ext-diff --ignore-submodules=none @Revisions -- . $exclude $templates $keepers
     if ($LASTEXITCODE -ne 0) {throw '发现笔记以外的改动或无法核对差异，已停止更新。'}
     $files = @(git diff --raw --no-renames --no-ext-diff @Revisions -- spaces/me/kb)
     if ($LASTEXITCODE -ne 0) {throw '无法核对个人笔记，未合并更新。'}
     foreach ($item in $files) {
-        if ($item -notmatch '^:(?:100644|000000) 100644 ') {
-            throw '个人知识库中有删除、链接或文件类型变化，请先核对。'
+        if ($item -notmatch '^:(?:100644 (?:100644|000000)|000000 100644) ') {
+            throw '个人知识库中有链接、执行权限或文件类型变化，请先核对。'
         }
     }
 }
@@ -63,8 +76,21 @@ if ($Bootstrap) {
     if ($LASTEXITCODE) {throw '无法读取临时仓库，未合并。'}
     $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
     if ($LASTEXITCODE -or $target -ne $expected) {throw '来源版本变化，未合并。'}
+} elseif ($env:AGENTOS_UPDATE_BUNDLE) {
+    if ($env:AGENTOS_UPDATE_BUNDLE -notmatch '^[a-zA-Z]:[\\/]') {throw '请提供离线文件的本地完整路径。'}
+    $bundle=Get-Item -LiteralPath $env:AGENTOS_UPDATE_BUNDLE
+    $pin=$env:AGENTOS_UPDATE_COMMIT
+    if ($bundle.PSIsContainer -or ($bundle.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $pin -cnotmatch '^[a-f0-9]{40}$') {throw '离线数据必须有独立核实的完整提交号。'}
+    git bundle verify $bundle.FullName
+    if ($LASTEXITCODE) {throw '离线数据校验失败。'}
+    git fetch --no-tags --no-recurse-submodules $bundle.FullName refs/heads/main
+    if ($LASTEXITCODE) {throw '没有从离线数据取得 main。'}
+    $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
+    if ($LASTEXITCODE -or $target -cne $pin) {throw '离线提交不符，未合并。'}
+    Write-Host '正在使用指定的离线版本。网络恢复后请再检查最新版本。'
 } else {
-    $net=@('-c','http.lowSpeedLimit=100','-c','http.lowSpeedTime=30')
+    $net=@('-c','http.lowSpeedLimit=100','-c','http.lowSpeedTime=20')
     $target=$null
     foreach($attempt in 1..3){
         Write-Host "正在从 GitHub 获取团队更新，第 $attempt 次。"
@@ -99,7 +125,7 @@ $ancestor=$bases[0]
 git diff --quiet --no-ext-diff --no-renames $ancestor $target -- ':(top,icase)spaces/me/kb' ':(top,icase)spaces/me/raw'
 if ($LASTEXITCODE -eq 1) {throw '本次团队更新会更改个人知识库或采集原文，已停止。请保留原文件并联系管理员。'}
 if ($LASTEXITCODE -ne 0) {throw '无法核对知识库改动，未合并更新。'}
-if ($ancestor -ne $startHead -and $ancestor -ne $target) {
+if ($ancestor -ne $startHead) {
     Assert-AgentOSNotesOnly -Revisions @($ancestor,$startHead)
 }
 # A diverged Git merge can replace ignored files despite --no-overwrite-ignore.
@@ -147,6 +173,18 @@ if ($Bootstrap) {
     }
     git diff --quiet --no-ext-diff $target -- Team-Cloud.cmd Team-Update.cmd ops/windows/team_update.ps1 ops/windows/team_cloud.py ops/collect_feishu.py
     if ($LASTEXITCODE) {throw '本机文件与目标版本不一致，请核对。'}
+}
+# The Git result alone cannot attest to the interpreter or task on this computer.
+try {
+    $helper=Join-Path (Get-Location).Path 'ops\windows\team_runtime.ps1'
+    git ls-files --error-unmatch -- ops/windows/team_runtime.ps1 | Out-Null
+    if ($LASTEXITCODE -or !(Test-Path -LiteralPath $helper -PathType Leaf)) {throw '缺少运行环境检查程序。'}
+    git diff --quiet --no-ext-diff --ignore-submodules=none $target -- ops
+    if ($LASTEXITCODE) {throw '本机程序与团队版本不一致。'}
+    & $helper -Mode Update
+} catch {
+    Write-Host "UPDATE PARTIAL  已合并代码 $target，运行环境未确认。$($_.Exception.Message)"
+    exit 4
 }
 Write-Host "UPDATE OK  已包含团队版本 $target。已接入的电脑下轮使用新版，无需重新绑定。"
 if ($Bootstrap) { Write-Host '两个入口已就绪。仅更新请用 Team-Update.cmd，需要接入云端请本人运行 Team-Cloud.cmd。' }

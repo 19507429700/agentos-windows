@@ -1,5 +1,7 @@
 # AgentOS · Windows
 
+> **3.2.10 更新提示**　很早的版本或只核对过 Git 提交的电脑先按[成员教程 A](docs/member-setup.md)补齐并核对运行环境。首次接入前由管理员确认飞书额度接口已开放给本人设备。已绑定不用重复接入。
+
 [打开团队工作台](https://team.bitflows.cn/) · [成员接入与更新](docs/team-cloud.md) · [云端复盘和备份](docs/Cloud-notebooks.md)
 
 **[成员手动操作](docs/member-setup.md) · [交给 AI 操作](docs/member-ai.md)**
@@ -8,8 +10,8 @@
 
 | 场景 | 操作 |
 | --- | --- |
-| 旧版没有入口或更新被个人笔记拦住 | 用[手动版 A](docs/member-setup.md)一次补齐两个文件并完成本机更新 |
-| 只更新程序，包括未绑定的电脑 | 用[手动版 B](docs/member-setup.md)运行 `Team-Update.cmd`，无需重新绑定 |
+| 缺入口、版本早于 3.2.10 或不确定 | 用[手动版 A](docs/member-setup.md)一次补齐两个文件并完成本机更新 |
+| 已核实过新版，日常只更新程序 | 用[手动版 B](docs/member-setup.md)运行 `Team-Update.cmd`，无需重新绑定 |
 | 接入云端或补开复盘、回传 | 完成本机更新后用[手动版 C](docs/member-setup.md)运行 `Team-Cloud.cmd` |
 | 选配飞书文档、GitHub 备份或迁移机器人 | 沿用原设置无需操作。更改时按[单独选配](docs/team-cloud.md#单独选配)操作 |
 | 新电脑需要本机采集 | 查看[Windows 安装指南](docs/deploy-windows.md) |

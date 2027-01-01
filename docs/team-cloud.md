@@ -1,5 +1,7 @@
 # Windows 成员接入与更新
 
+> **3.2.10 更新提示**　很早的版本或只核对过 Git 提交的电脑先按[成员教程 A](member-setup.md)补齐并核对运行环境。首次接入前由管理员确认飞书额度接口已开放给本人设备。已绑定不用重复接入。
+
 **[成员手动操作](member-setup.md) · [交给 AI 操作](member-ai.md) · [团队网站](https://team.bitflows.cn/)**
 
 只更新本机用 `Team-Update.cmd`，首次接入或补开复盘、回传才用 `Team-Cloud.cmd`。下文用于查阅详细设置。个人电脑的程序更新和网站服务升级分开进行。

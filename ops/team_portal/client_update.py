@@ -19,15 +19,15 @@ JOB = re.compile('[0-9a-f]{32}')
 REASONS = {'network', 'changes', 'unsupported', 'timeout', 'verify', 'error'}
 # Pin the shipped entry points, including the PS5.1 BOM. Ignore only Git CRLF conversion.
 SCRIPTS = {
-    'Windows': ('ops/windows/team_update.ps1', '242f85452030a309489b72e40c21b55f02b0a80a8f25cbb0c54f3dcdb724536b'),
-    'macOS': ('Team-Update.command', 'ae34a008e08f7ba6a986d846ca97023fbce95b246d52dec8bd3fff4d83c7bc66'),
+    'Windows': ('ops/windows/team_update.ps1', 'd80cb77f9e1828cd9dc17f091230e59c17536917722647790b96350b741354d6'),
+    'macOS': ('Team-Update.command', '7adb1313167cd5e204cf73a38aa8d016d297034477fb9137964af2b837df0883'),
 }
 
 
 def _environment():
     # No prompts, inherited repository overrides, hooks or non-HTTPS transports.
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith(('GIT_', 'BASH_FUNC_'))
+           if not k.upper().startswith(('GIT_', 'BASH_FUNC_', 'AGENTOS_UPDATE_'))
            and k.upper() not in ('BASH_ENV', 'ENV', 'CDPATH')}
     env.update(GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='Never',
                GIT_MERGE_AUTOEDIT='no', GIT_ALLOW_PROTOCOL='https',
@@ -49,7 +49,7 @@ def _regular(name):
 
 
 def _argv(platform, entry):
-    # Call the very same PS file as Team-Update.cmd without its interactive pause.
+    # Use the same verified PS file as the local entry.
     if platform == 'Windows':
         ps = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         return [str(ps), '-NoLogo', '-NonInteractive', '-NoProfile',
@@ -126,15 +126,17 @@ def _update(platform, version):
         return 'failed', 'verify', version
     read('ls-files', '--error-unmatch', '--', entry, VERSION_FILE)
     # Check before invoking the updater even on consoles unable to display its messages.
-    exclude = ':(top,glob,exclude)spaces/me/kb/**/*.[mM][dD]'
-    if read('diff', '--name-only', '--no-ext-diff', '-z', 'HEAD', '--', '.', exclude):
+    exclude = (':(top,glob,exclude)spaces/me/kb/**/*.[mM][dD]',
+               ':(top,glob,exclude)spaces/me/kb/templates/**/*.[dD][oO][cC][xX]',
+               ':(top,glob,exclude)spaces/me/kb/**/.gitkeep')
+    if read('diff', '--name-only', '--no-ext-diff', '-z', 'HEAD', '--', '.', *exclude):
         return 'failed', 'changes', version
     # Reject URL rewrites and locally pinned mirror fallbacks for an unattended update.
     name = 'windows' if platform == 'Windows' else 'mac'
     url = 'https://github.com/19507429700/agentos-' + name + '.git'
     if read('ls-remote', '--get-url', url).strip() != url.encode('ascii'):
         return 'failed', 'verify', version
-    if platform == 'Windows' and b'agentos.mirrorurl' in read(
+    if b'agentos.mirrorurl' in read(
             'config', '--local', '--name-only', '--list', '-z').lower().split(b'\0'):
         return 'failed', 'verify', version
     code, log = _launch(_argv(platform, entry), env)
@@ -148,7 +150,7 @@ def _update(platform, version):
     read('merge-base', '--is-ancestor', target.decode('ascii'), 'HEAD')
     # Personal backup commits may diverge. The installed code must match the release.
     if read('diff', '--name-only', '--no-ext-diff', '-z', target.decode('ascii'), 'HEAD',
-            '--', '.', exclude):
+            '--', '.', *exclude):
         return 'failed', 'verify', version
     deployed = actual('HEAD')
     if (actual(target.decode('ascii')) != deployed or

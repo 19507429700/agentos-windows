@@ -18,5 +18,4 @@ if not defined mode (
 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ops\windows\install.ps1" -TeamCloud -TeamAction %mode%
 set "rc=%ERRORLEVEL%"
-if "%rc%"=="1" if /I not "%mode%"=="Check" pause
 exit /b %rc%

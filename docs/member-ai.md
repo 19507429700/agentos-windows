@@ -1,34 +1,66 @@
-# AgentOS 成员操作｜交给电脑上的 AI
+# AgentOS 交给 AI 操作
 
-**成员可以把整份文件交给自己的 AI，加一句「请帮我更新本机」或「请帮我更新本机并接入云端，开启复盘和回传」。** 密码、密钥、验证码和授权由本人操作。
+先向本人确认此次要做本机更新，还是还要接入云端。先只读核对系统、现有安装位置和接入状态。使用原登录用户的终端。若 Claude Code、WorkBuddy 或组织策略限制运行 Git、PowerShell、CMD 或 Bash，请在这里停下，把相应操作块交给本人在允许的系统终端执行。不要改权限文件、切换账户或绕过限制。
 
-## 给协助操作的 AI
+| 我的情况 | 选哪一步 |
+| --- | --- |
+| 缺入口、更新被笔记拦住、版本早于 3.2.10，或不确定 | 只做 A 一次。成功后跳过 B |
+| 已用新版核实过采集任务 | 日常只做 B |
+| 只登录过网站、换了新电脑，或之前只开普通同步，现在要复盘和回传 | 先完成 A 或 B，再做 C |
+| 已绑定且功能正常 | 不要重复登录或重新移交 |
 
-请按成员的目标完成以下流程。每次只展示本机系统需要的一步，说明在哪里执行、会改变什么和成功标志。可执行的本地检查和更新由你完成，需要本人输入时明确提醒，并核实结果。没有交互终端就给出对应的一行，标记「待本人操作」。只更新时做完第一步就停。
+适用于已用 Git 安装的团队版。**在要更新的电脑复制对应系统的一整块，按一次回车。无须进项目文件夹或登录服务器。** 默认目录是本人用户目录下的 AgentOS。自定义目录先用 Windows 的 `$env:AGENTOS_INSTALL_DIR='D:\你的目录\AgentOS'` 或 Mac 的 `export AGENTOS_INSTALL_DIR="$HOME/你的目录/AgentOS"` 指向原目录，B、C 和检查命令也要换成实际路径。这个变量只在当前终端生效。ZIP、全新安装和本地独立版请参阅本人原安装指南。已有独立管理员同步任务的电脑不要再绑成员任务。
 
-### 1　检查并更新本地程序
+**更新前先看**　更新会联网取团队代码，核对专用 Python、补齐缺少的依赖和本机 AI 对话采集任务。旧电脑首次补装后将在后台按原配置采集，默认回看近 30 天，已暂停的任务保持暂停。已绑定的电脑仍按原范围上传。更新程序本身不上传资料，不改微信、共享、个人笔记及模型配置。若有无权采集的记录，先核实本机采集设置。
 
-- 先只读核对系统、Git、本人用户目录下的 `AgentOS`、`.git`、`ops/collect_feishu.py`、两个入口和是否有未完成合并。无需查看私人正文、绑定文件内容或密钥。Windows 用本机 PowerShell，Mac 用终端，任意目录均可。无需服务器权限。
-- 仅适用于默认目录的团队 Git 安装。全新、ZIP、独立版、其他路径或已有冲突请保留现场并说明差异。不要重新克隆覆盖原目录，不要清理、重置、暂存、推送私有资料或关闭系统安全防护。
-- **两种方式只执行一种。** 旧版缺文件、版本太旧、旧更新器拦住个人笔记时用 A。已具备正常入口用 B。没有绑定也能只更新程序。
+## A　旧版一次补齐
 
-**A　旧版一次补齐并更新。** `clone` 从原仓库取 `main` 到临时目录，`-q` 减少提示，`--single-branch` 限定单分支，HTTP/1.1 仅本次生效。下载成功才运行 `bootstrap`，核对后合并到旧安装。成功后不再执行 B。
+从原 GitHub 仓库取正式分支。临时目录用后清理。只在下载失败时最多尝试 3 次，合并只执行一次。不要在旧目录先删除文件。执行一次后检查输出和退出码，不能把失败隐藏为成功。
 
-**Windows PowerShell**
+**本机 Windows PowerShell**
 
 ~~~powershell
-$t="$env:TEMP\AgentOS-$(New-Guid)"; git -c http.version=HTTP/1.1 clone -q --single-branch -b main https://github.com/19507429700/agentos-windows.git $t; if ($LASTEXITCODE -eq 0) { & "$t\Team-Update.cmd" bootstrap }
+& {
+  $tmp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("AgentOS-"+[guid]::NewGuid())))
+  $dir=New-Item -ItemType Directory -Path $tmp -ErrorAction Stop
+  try {
+    foreach($n in 1..3) {
+      git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=100 -c http.lowSpeedTime=20 clone -q --single-branch -b main https://github.com/19507429700/agentos-windows.git "$tmp\$n"
+      if ($LASTEXITCODE -eq 0) { & "$tmp\$n\Team-Update.cmd" bootstrap; return }
+      if ($n -lt 3) { Start-Sleep -Seconds $n }
+    }
+    throw 'GitHub 连接失败，未更新。请使用管理员核验的离线备用方式。'
+  } finally {
+    $dir.Refresh()
+    if ($dir.Exists -and $dir.FullName -eq $tmp -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+  }
+}
 ~~~
 
 **Mac 终端**
 
 ~~~bash
-t=$(mktemp -d) && git -c http.version=HTTP/1.1 clone -q --single-branch -b main https://github.com/19507429700/agentos-mac.git "$t" && bash "$t/Team-Update.command" bootstrap
+(
+  root=$(cd "${TMPDIR:-/tmp}" && pwd -P) || exit 1
+  t=$(mktemp -d "$root/AgentOS.XXXXXXXX") || exit 1
+  trap 'case "$t" in "$root"/AgentOS.????????) [ ! -L "$t" ] && rm -rf -- "$t";; esac' EXIT
+  for n in 1 2 3; do
+    if git -c http.version=HTTP/1.1 -c http.lowSpeedLimit=100 -c http.lowSpeedTime=20 clone -q --single-branch -b main https://github.com/19507429700/agentos-mac.git "$t/$n"; then
+      bash "$t/$n/Team-Update.command" bootstrap
+      exit $?
+    fi
+    if [ "$n" != 3 ]; then sleep "$n"; fi
+  done
+  echo 'GitHub 连接失败，未更新。请使用管理员核验的离线备用方式。' >&2
+  exit 1
+)
 ~~~
 
-**B　已有入口时直接更新。** 本机运行 `Team-Update`。保留原账号、同步范围、笔记与飞书设置，不上传资料。飞书采集降频，微信采集保持原样。
+`clone` 下载临时副本，`--single-branch -b main` 只取正式分支。HTTP/1.1 与慢速超时只针对本次下载。`bootstrap` 用新入口更新原目录，即使旧电脑完全没有两个入口也可以使用。若网络持续报 443 超时，参阅[核验过的离线备用方式](member-offline.md)，不要从不明网站下载脚本。
 
-**Windows PowerShell**
+## B　日常本机更新
+
+**本机 Windows PowerShell**
 
 ~~~powershell
 & "$env:USERPROFILE\AgentOS\Team-Update.cmd"
@@ -40,17 +72,22 @@ t=$(mktemp -d) && git -c http.version=HTTP/1.1 clone -q --single-branch -b main 
 bash "$HOME/AgentOS/Team-Update.command"
 ~~~
 
-核对命令退出码、唯一一次 `UPDATE OK`、两个入口及目标提交。不要把下载成功、已排队或换行警告当成升级结论。失败先诊断网络或冲突，不自动循环。若成员只要求本地更新，不要顺带运行接入或修改任务。
+**看结果后再往下走**
 
-### 2　需要上云时，引导本人接入
+- 新版显示 `UPDATE OK` 和提交号表示代码、运行环境与任务状态检查已完成。`AI READY` 表示采集程序和任务已核对，实际条数以采集日志为准。`AI PAUSED` 表示按原设置暂停，不能说新增对话已经在采集。
+- `UPDATE PARTIAL`（4）表示代码已经合入，运行条件还未核实。先解决提示的依赖、任务或 Mac 运行副本问题，重跑 B，不要重新绑定。旧版单独显示 `UPDATE OK` 只能证明已合入代码，请用 A 完成首次核实。
+- `BRIDGE RUNNING` 表示保留正在执行的本机机器人任务。需要让常驻机器人加载新版时，等任务结束后再注销并重新登录。采集器会在下一次运行时加载新版。
+- 连接失败检查网络。发现代码改动、冲突、原归档缺失、同名文件或安装目录不匹配时保留现场。不得清空目录、强制覆盖、全量提交或上传私人资料。换行提示 LF/CRLF 本身不表示失败。
 
-已绑定并配置完好的电脑直接到第 3 步。仅登录网站不能证明本机已绑定。存在独立管理员同步任务时停止重复接入。
+## C　首次接入或补开复盘、回传
 
-1. 引导本人登录 [团队网站](https://team.bitflows.cn/)，首次登录修改初始密码。**需要复盘、回传时，先带本人到「设置 → 模型配置 → 个人接口设置」选择服务商、填写模型和 API Key，点「保存配置」。** 密钥由本人从模型服务商的控制台获取。 不要让成员发给你。无需为了普通同步配置飞书机器人。
-2. 提醒本人核对账号、档案目录和上传权限。首次登录会同步已有和新增的 AI、微信、飞书聊天及关联附件到本人空间，已绑定则沿用原范围。开启复盘可能产生模型费用，不自动新增项目共享。
-3. 打开本人可交互的终端，运行下面对应的一行。本人输入账号、密码，密码不回显。**不要传入默认回答、批量输入、用管道代填或擅自跳过授权。**
+**先让管理员确认网站已支持设备申请飞书额度。** 若提示飞书设备额度权限未确认，暂停接入，保留原绑定。这个问题不靠重填飞书密钥解决。
 
-**Windows PowerShell**
+1. 本人登录 [AgentOS 网站](https://team.bitflows.cn/)，首次登录修改初始密码。**要启用复盘与回传，先到「设置 → 模型配置 → 个人接口设置」选服务商，填写模型和 API Key，保存。** API Key 来自本人模型服务商。只开普通同步可跳过。
+2. 先核对账号、归档目录和上传范围。首次登录会开启后台同步，已有和新增的获准资料及关联附件会传入本人空间。既有共享仍按原范围生效。
+3. 在本人可交互的系统终端引导本人运行下方命令。账号、密码、密钥、验证码和同意项必须由本人处理，不要管道代填、截图收集、自动选 Y 或默认跳过。
+
+**本机 Windows PowerShell**
 
 ~~~powershell
 & "$env:USERPROFILE\AgentOS\Team-Cloud.cmd"
@@ -62,16 +99,13 @@ bash "$HOME/AgentOS/Team-Update.command"
 bash "$HOME/AgentOS/Team-Cloud.command"
 ~~~
 
-出现复盘确认时，解释这一步并等本人输入。核对笔记数、目录、其他电脑的复盘状态。原有笔记显示 0 份或账号不匹配时停止。
+**本人核对账号、笔记数，确认其他电脑不会重复复盘后再选择。** 同意移交和回传时输入一次 `Y` 或 `YES`。系统上传个人画像、人物、项目、决策和复盘等笔记，校验后停用本机每日复盘。个人模型处理已同步资料节选，可能计费，不自动增加项目共享。明确只要普通同步才输入 `N`。飞书机器人、文档、私有备份均为可选项。不要因为验证码失败反复重绑。
 
-- 本人同意复盘和回传时输入一次 `Y` 或 `YES`。首次移交画像、人物、项目、决策和每日复盘等笔记，校验后停用本机每日复盘，云端复盘使用个人模型，本机接收只读副本。已移交时避免重复上传。
-- 本人明确只做普通同步才选 `N`。保留已有暂停、飞书与私有备份设置。不要因接入失败反复注册或重发飞书验证码。
+## 检查这台电脑
 
-### 3　核实并分项报告
+`SETUP CONFIGURED` 表示设置已保存。保持联网，在网站「设置 → 同步范围」看本机最近成功时间，或运行下面的只读检查。检查会查询网站和本机状态，不重传资料、不调用模型、不安装依赖。
 
-在同一台电脑用 `Team-Cloud check` 只读核实，不触发上传或模型调用。刚设置完成时保持联网，约 10 分钟后再查，也可在网站「设置 → 同步范围」核对本机回执。
-
-**Windows PowerShell**
+**本机 Windows PowerShell**
 
 ~~~powershell
 & "$env:USERPROFILE\AgentOS\Team-Cloud.cmd" check
@@ -83,6 +117,11 @@ bash "$HOME/AgentOS/Team-Cloud.command"
 bash "$HOME/AgentOS/Team-Cloud.command" check
 ~~~
 
-- `SETUP CONFIGURED` 表示已配置。只有 `CHECK OK` 才能报告近期整轮同步、复盘开关和回传校验全部通过。它无法证明未来每次模型调用都会成功。
-- `SYNC ONLY` 只核对普通同步。遇到 `SETUP INCOMPLETE` 或 `CHECK INCOMPLETE`，说明具体缺项。缺模型就提醒本人保存并补开，等待同步就说明等待条件。不要把未核实写成成功。
-- 最后只报告本机更新结果与提交、本机最近同步成功时间、复盘开关、回传校验及剩余步骤。未检查就写「未验证」。报告中不得包含密钥、验证码或私人资料。
+| 输出 | 怎么处理 |
+| --- | --- |
+| `WAITING FIRST SYNC`（3） | 正在等首次整轮同步与回传，约 10 分钟后再查。不要重跑接入。超过 30 分钟仍没有成功记录，查看具体缺项 |
+| `CHECK OK`（0） | 最近整轮同步、复盘开关、回传副本一致性及采集配置已核实。实际采集、模型额度和未来复盘仍以对应日志为准 |
+| `SYNC ONLY` | 目前只开普通同步。如要复盘，再做 C |
+| `SETUP INCOMPLETE` 或 `CHECK INCOMPLETE`（检查返回 2） | 核对具体缺项。普通同步可能仍在工作，有模型提示才补配模型。飞书接口权限问题由管理员处理 |
+
+请分项报告版本、本机采集是就绪还是暂停、最近整轮成功时间、复盘开关、回传校验及剩余问题。未经验证的项目明确标出。只报告脱敏结果。

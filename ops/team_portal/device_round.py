@@ -4,7 +4,7 @@ from pathlib import Path
 from collections import Counter
 from contextlib import closing
 
-VERSION='3.2.9'
+VERSION='3.2.10'
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 def error(e):
     msg=str(e)
@@ -96,6 +96,12 @@ def start(profile,send,status,ctx):
     notify(profile,send,ctx,'running')
 
 def notify(profile,send,ctx,result):
+    if result in ('ok','paused','failed') and profile.get('_bound_archive') is True:
+        try:
+            from . import onboarding
+            onboarding.round_result(profile, result)
+        except (ValueError, KeyError, OSError, TypeError):
+            pass  # Never let an unreadable local receipt prevent a fleet report.
     if not ctx.get('run'):return
     body=dict(device=profile['device'],run=ctx['run'],result=result,info=dict(ctx['info']))
     if 'ack' in ctx:body['ack']=ctx['ack']

@@ -5,6 +5,68 @@ import collect_feishu as c
 
 class BudgetFlow(unittest.TestCase):
     setUp=base.CollectorTests.setUp
+
+    def test_device_403_is_separate_and_never_bypasses_a_denied_budget(self):
+        from urllib.error import HTTPError
+        exc=HTTPError('https://example.invalid',403,'forbidden',{},None)
+        with patch.object(c,'portal_budget',side_effect=exc),patch.object(c,'collect_round') as run:
+            with self.assertLogs(c.log,'WARNING') as logs:
+                self.assertEqual(c.main([]),1)
+            run.assert_not_called()
+            self.assertIn('AgentOS HTTP 403',' '.join(logs.output))
+            self.assertNotIn('99991403',' '.join(logs.output))
+            self.assertFalse(c.load_usage().get('blocked'))
+
+    def test_grants_and_metadata_are_explicit_and_separate(self):
+        import feishu_auth as auth
+        from urllib.parse import urlsplit,parse_qs
+        def grants(metadata=False):
+            url=auth.authorize_url("fake","fake",metadata)
+            return set(parse_qs(urlsplit(url).query)["scope"][0].split())
+        self.assertEqual(grants(True)-grants(),{auth.METADATA})
+        self.assertEqual(grants(),set(c.fu.SCOPES))
+        self.assertNotIn("drive:drive",grants(True))
+        due=[(str(i),{"kind":"docx"}) for i in range(8)]
+        state={"docs_scope":"drive:drive:readonly"}
+        with patch.object(c.fu,"api_post",return_value={"metas":[]}) as request:
+            self.assertEqual(c._metadata(due,{},None,state,100),{})
+            self.assertIsNone(c._modified_time("x","sheet",None,state,100))
+            request.assert_not_called()
+            state["docs_scope"]+=" "+auth.METADATA
+            c._metadata(due,{},None,state,100)
+            request.assert_called_once()
+        self.assertIn("额度",c.why_unreadable("99991403 HTTP 429"))
+        self.assertIn("用户授权",c.why_unreadable("99991679 HTTP 403"))
+        self.assertIn("应用",c.why_unreadable("99991672 HTTP 403"))
+        self.assertNotIn("额度",c.why_unreadable("HTTP 403"))
+
+    def test_metadata_scope_failure_cached_separately_from_monthly_quota(self):
+        st={}
+        due=[(str(i),{'kind':'docx'}) for i in range(8)]
+        with patch.object(c.fu,'api_post',side_effect=c.fu.FeishuError('99991679 unauthorized')) as post:
+            c._metadata(due,{},None,st,100)
+            self.assertEqual(post.call_count,1)
+            self.assertEqual(c._metadata(due,{},None,st,111),{})
+            self.assertIsNone(c._modified_time('sheet','sheet',None,st,113))
+            self.assertEqual(post.call_count,1)
+            self.assertFalse(st.get('blocked'))
+            c._metadata(due,{},None,st,86600)
+            self.assertEqual(post.call_count,2)
+        with patch.object(c.fu,'api_post',side_effect=c.CollectionPaused()):
+            with self.assertRaises(c.CollectionPaused):
+                c._metadata(due,{},None,{},100)
+
+    def test_aggregate_labels_and_previous_month_survive_restart(self):
+        meter = c.Meter(dict(calls=0, month=c.quota_month()))
+        meter.request(lambda *args: {}, 'GET', 'https://open.feishu.cn/open-apis/docx/v1/documents/private123?token=secret')
+        self.assertEqual(meter.usage['by_route'], {'docx':1})
+        c.save_usage(meter.usage)
+        with patch.object(c, 'quota_month', return_value='2040-01'):
+            state=c.load_usage()
+        self.assertEqual(state['by_route'],{})
+        self.assertEqual(state['history'][meter.usage['month']]['by_route'],{'docx':1})
+        self.assertNotIn("private123",str(state))
+
     def test_idle_zero(self):
         with patch.object(c,'portal_budget',return_value={}),patch.object(c,'collect_round',return_value=0) as run:
             self.assertEqual(c.main([]),0)

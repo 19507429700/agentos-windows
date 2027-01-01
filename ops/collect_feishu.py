@@ -228,7 +228,12 @@ def load_usage():
         # Only the bill and the quota breaker expire. Keep cooldowns, unfinished
         # work, seen events and the requirement to obtain a personal grant.
         exhausted = usage.pop("blocked", False) or usage.get("calls", 0) >= LOCAL_MONTHLY_LIMIT
-        usage.update(month=month, calls=0, by_kind={})
+        old_month = usage.get("month", "")
+        if isinstance(old_month, str) and re.fullmatch(r"\d{4}-\d{2}", old_month):
+            history = usage.setdefault("history", {})
+            history[old_month] = {k: usage[k] for k in ("calls", "by_kind", "by_route") if k in usage}
+            usage["history"] = {k: history[k] for k in sorted(history)[-3:]}
+        usage.update(month=month, calls=0, by_kind={}, by_route={})
         usage.pop("resume_after", None)
         if exhausted:
             from datetime import timezone
@@ -253,6 +258,24 @@ def save_usage(usage):
             os.unlink(tmp)
 
 
+def _route_name(args, kwargs):
+    # Only fixed labels are persisted. Never store URLs, tokens or object names.
+    from urllib.parse import urlsplit
+    url = kwargs.get("url") or next((a for a in args[:2] if isinstance(a, str)
+                                     and a.startswith(("https://", "/"))), "")
+    path = urlsplit(url).path.split("/open-apis/")[-1].lstrip("/")
+    for prefix, label in (("drive/v1/metas/batch_query", "metadata"),
+                          ("im/v1/messages/search", "message_search"),
+                          ("im/v1/messages", "messages"), ("im/v1/chats", "chats"),
+                          ("wiki/", "wiki"), ("docx/", "docx"), ("drive/", "drive"),
+                          ("bitable/", "bitable"), ("sheets/", "sheets"),
+                          ("minutes/", "minutes"), ("calendar/", "calendar"),
+                          ("auth", "auth"), ("contact/", "contacts")):
+        if path.startswith(prefix):
+            return label
+    return "other"
+
+
 class Meter:
     def __init__(self, usage, checkpoint=None):
         self.usage = usage
@@ -266,6 +289,9 @@ class Meter:
             raise BudgetWait()
         if hasattr(self, "left"):
             self.left -= 1
+        routes = self.usage.setdefault("by_route", {})
+        label = _route_name(args, kwargs)
+        routes[label] = routes.get(label, 0) + 1
         counts = self.usage.setdefault("by_kind", {})
         counts[self.kind] = counts.get(self.kind, 0) + 1
         self.usage["calls"] = self.usage.get("calls", 0) + 1
@@ -393,8 +419,12 @@ def schedule(usage, now, retry):
         return allowance, changes(grant)
     except (BudgetWait, CollectionPaused):
         raise
-    except Exception:
-        log.warning("暂时无法向 AgentOS 申请采集预算，本轮不访问飞书。")
+    except Exception as exc:
+        from urllib.error import HTTPError
+        if isinstance(exc, HTTPError) and exc.code == 403:
+            log.warning("AgentOS HTTP 403  设备申请飞书采集预算被网站拒绝，本轮未请求飞书。请管理员检查网站设备权限，不要重复绑定。")
+        else:
+            log.warning("暂时无法向 AgentOS 申请采集预算，本轮不访问飞书。")
         raise BudgetWait() from None
 
 
@@ -570,7 +600,10 @@ DOC_FAIL_RETRY_SEC = 86400   # 读不了的（没权限、类型不支持）一�
 
 def why_unreadable(err: str) -> str:
     """把飞书错误码翻成一句人话（日志里看得懂为什么读不了）。"""
-    for codes, text in ((("1770032", "1770040", "131006", "permission denied", "403", "forbidden", "99991672", "99991679"), "没有权限：文档是别人的、没分享给你"),
+    for codes, text in ((("99991403",), "飞书企业本月 API 额度已用尽"),
+                        (("99991679",), "飞书用户授权缺少所需权限，请核对个人授权范围"),
+                        (("99991672",), "飞书应用缺少所需权限，请负责人核对应用权限和发布状态"),
+                        (("1770032", "1770040", "131006", "permission denied", "403", "forbidden"), "无权读取，请核对应用权限、个人授权及文档可见范围"),
                         (("1770002", "1770003", "90215", "404", "not found", "131005"), "文档已删除或链接失效"),
                         (("91402", "1310214", "1069902"), "没有权限：文档是别人的、没分享给你")):
         if any(c in err.lower() for c in codes):
@@ -669,13 +702,32 @@ def _granted_scope() -> str:
         return ""
 
 
-def _modified_time(token: str, doc_type: str, http) -> str | None:
-    """电子表格没有版本号，用「最后修改时间」判断改没改过；查不到返回 None。"""
-    try:
-        metas = fu.api_post("/drive/v1/metas/batch_query", None,
-                            {"request_docs": [{"doc_token": token, "doc_type": doc_type}]}, http).get("metas") or []
-    except fu.FeishuError:
+def _meta_query(body, http, st, now):
+    # Both batched checks and sheet fallback use this permission. One denial
+    # buys a day of silence, or until the authorized scope actually changes.
+    scopes = set((st or {}).get("docs_scope", "").split())
+    if "drive:drive:readonly" in scopes and not scopes.intersection(
+            ("drive:drive.metadata:readonly", "drive:drive")):
+        # Ordinary drive listing and metadata are separate grants. An old token
+        # cannot be upgraded by retrying. Keep the bounded per-file fallback.
         return None
+    if st is not None and 0 < st.get("metadata_retry_after", 0) - now <= 86400:
+        return None
+    try:
+        return fu.api_post("/drive/v1/metas/batch_query", None, body, http).get("metas") or []
+    except fu.FeishuError as exc:
+        code = str(exc).split(" ", 1)[0]
+        if code in ("99991679", "99991672") and st is not None:
+            st["metadata_retry_after"] = now + 86400
+            log.warning("飞书 %s 文档元信息缺少%s权限，暂停批量查询一天，保留其他已授权采集。",
+                        code, "用户授权" if code == "99991679" else "应用")
+        return None
+
+
+def _modified_time(token: str, doc_type: str, http, st=None, now=None) -> str | None:
+    """电子表格没有版本号，用「最后修改时间」判断改没改过；查不到返回 None。"""
+    metas = _meta_query({"request_docs": [{"doc_token": token, "doc_type": doc_type}]},
+                        http, st, time.time() if now is None else now)
     return str(metas[0].get("latest_modify_time")) if metas and metas[0].get("latest_modify_time") else None
 
 
@@ -715,7 +767,7 @@ def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: di
         app = fu.api_get(f"/bitable/v1/apps/{obj_token}", None, http).get("app") or {}
         rev, title = app.get("revision"), app.get("name") or title or "未命名多维表格"
     else:  # sheet
-        rev = _modified_time(obj_token, "sheet", http) or datetime.fromtimestamp(now).strftime("日-%Y-%m-%d")
+        rev = _modified_time(obj_token, "sheet", http, st, now) or datetime.fromtimestamp(now).strftime("日-%Y-%m-%d")
     d.pop("error", None)
     if title:
         d["title"] = title
@@ -750,7 +802,7 @@ def _read_one(kind: str, obj_token: str, token: str, title: str, d: dict, st: di
     return saver.saved
 
 
-def _metadata(due, docs, http):
+def _metadata(due, docs, http, st=None, now=None):
     """Use token/type pairs, never response order. Missing data falls back to a revision check."""
     refs = {}
     for token, it in due:
@@ -769,9 +821,8 @@ def _metadata(due, docs, http):
     for offset in range(0, len(pairs), 50):
         chunk = pairs[offset:offset + 50]
         body = {"request_docs": [{"doc_token": t, "doc_type": k} for t, k in chunk]}
-        try:
-            rows = fu.api_post("/drive/v1/metas/batch_query", None, body, http).get("metas") or []
-        except fu.FeishuError:
+        rows = _meta_query(body, http, st, time.time() if now is None else now)
+        if rows is None:
             break  # no new permission is required for the original per-file path
         for row in rows:
             if not isinstance(row, dict):
@@ -811,6 +862,7 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
                 d["checked"] = 0
             if d.get("img_failed"):
                 d["checked"], d["rev"] = 0, None
+        st.pop("metadata_retry_after", None)
         st["my_docs_at"], st["docs_scope"] = 0, scope
     list_err = refresh_my_docs(st, http, now)
     targets: dict[str, dict] = {tok: {"kind": k} for tok, k in find_doc_links(raw_dir).items()}
@@ -821,7 +873,7 @@ def collect_docs(st: dict, raw_dir: Path, http=fu.http_json, now: float | None =
     saved = skipped = images = later = 0
     due = sorted(_due_documents(targets, docs, now, changed),
                  key=lambda pair: docs.get(pair[0], {}).get("checked", 0))
-    metadata = _metadata(due, docs, http) if due and time.monotonic() - started <= budget_sec else {}
+    metadata = _metadata(due, docs, http, st, now) if due and time.monotonic() - started <= budget_sec else {}
     examined = 0
     for token, it in due:
         d = docs.setdefault(token, {})

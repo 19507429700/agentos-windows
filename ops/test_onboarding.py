@@ -200,6 +200,35 @@ class Onboarding(unittest.TestCase):
             self.assertEqual(setup.configure(self.p),'failed')
         self.assertFalse(self.ops)
 
+
+    def test_first_round_wait_is_bounded_and_not_an_error(self):
+        import io,contextlib
+        self.sync['fleet']['last_success']={}
+        self.assertEqual(self.wizard('y',''),'configured')
+        receipt=self.state.parent/'setup.json'
+        snapshot=receipt.read_bytes()
+        def check(code,words):
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(setup.inspect(self.p,'enabled'),code)
+            self.assertIn(words,out.getvalue())
+        check(3,'WAITING FIRST SYNC')
+        self.assertEqual(receipt.read_bytes(),snapshot)
+        self.assertEqual(setup.inspect(self.p,'disabled'),2)
+        self.sync['enabled']=False
+        check(2,'CHECK INCOMPLETE')
+        self.sync['enabled']=True
+        with patch.object(setup.time,'time',return_value=time.time()+2000):
+            check(2,'CHECK INCOMPLETE')
+            self.assertEqual(setup.configure(self.p),'configured')
+            check(2,'CHECK INCOMPLETE')
+        nb.save(self.state,dict(known={},pushed={},conflicts=['conflict']))
+        check(2,'CHECK INCOMPLETE')
+        nb.save(self.state,dict(known={},pushed={}))
+        setup.round_result(self.p,'failed')
+        check(2,'CHECK INCOMPLETE')
+        self.assertEqual(self.ops,['stage','activate'])
+
     def test_mirror_then_read_only_check(self):
         self.assertEqual(self.wizard('y',''),'configured')
         self.assertEqual(setup.inspect(self.p,'enabled'),2)

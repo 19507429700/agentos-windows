@@ -29,10 +29,20 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>AgentOS 飞书授权</titl
 <h2>{title}</h2><p>{body}</p></body>"""
 
 
-def authorize_url(app_id: str, state: str) -> str:
+METADATA = "drive:drive.metadata:readonly"
+
+
+def requested_scopes(metadata=False):
+    scopes = list(fu.SCOPES)
+    if metadata and METADATA not in scopes:
+        scopes.append(METADATA)
+    return scopes
+
+
+def authorize_url(app_id: str, state: str, metadata=False) -> str:
     return fu.AUTHORIZE_URL + "?" + urllib.parse.urlencode({
         "client_id": app_id, "redirect_uri": fu.REDIRECT_URI,
-        "scope": " ".join(fu.SCOPES), "state": state})
+        "scope": " ".join(requested_scopes(metadata)), "state": state})
 
 
 class Callback:
@@ -88,6 +98,10 @@ def serve(cb: Callback) -> list[HTTPServer]:
 
 
 def main() -> int:
+    if sys.argv[1:] not in ([], ["--metadata"]):
+        print("用法：feishu_auth.py [--metadata]。可选项只额外请求只读文件元数据，需先在开放平台开通并发布。")
+        return 2
+    metadata = "--metadata" in sys.argv
     try:
         app_id, _ = fu.app_credentials()
     except fu.FeishuError as e:
@@ -99,7 +113,7 @@ def main() -> int:
     except OSError as e:
         print(f"❌ 端口 {PORT} 被占用（{e}），关掉占用它的程序后重试")
         return 1
-    url = authorize_url(app_id, cb.state)
+    url = authorize_url(app_id, cb.state, metadata)
     print("浏览器将打开飞书授权页，登录后点「授权」。没有自动打开就复制下面的地址：\n")
     print(url + "\n")
     webbrowser.open(url)
@@ -122,7 +136,7 @@ def main() -> int:
     granted = set(tok["scope"].split())
     print(f"✅ 授权成功：{me.get('name', '')}（{me.get('open_id', '')}）")
     print(f"   凭证已存到 {fu.token_file()}，权限 600")
-    missing = [s for s in fu.SCOPES if s not in granted]
+    missing = [s for s in requested_scopes(metadata) if s not in granted]
     if missing:
         print(f"⚠️ 以下权限没有授予，请到开放平台确认已开通并发布：{' '.join(missing)}")
     if not tok["refresh_token"]:

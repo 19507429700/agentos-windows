@@ -11,15 +11,31 @@
 param([switch]$TeamCloud,[ValidateSet('Setup','Status','Local','Pause','Check','Documents','Backup','Bot')][string]$TeamAction='Setup')
 $ErrorActionPreference = "Stop"
 if ($TeamCloud) {
-    # Existing installations only need the client. Skip dependencies, power settings and all collectors.
+    # Setup is interactive. Check never installs dependencies or starts a task.
+    # Do not fall through to the full installer or touch unrelated collectors.
     $TeamPython=Join-Path $env:USERPROFILE '.agentos\venv\Scripts\python.exe'
     if (!(Test-Path -LiteralPath $TeamPython)) {throw '缺少 AgentOS 现有 Python 环境，请先完成本机安装。'}
     if($TeamAction -in @('Status','Pause')){
         & (Join-Path $PSScriptRoot 'team_tasks.ps1') -Action $TeamAction
         if ($TeamAction -eq 'Pause') {Write-Host '成员同步任务已停用。原采集与云端资料仍保留。';exit 0}
     }
+    $runtime=Join-Path $PSScriptRoot 'team_runtime.ps1'
+    if ($TeamAction -eq 'Setup' -and ![Console]::IsInputRedirected -and ![Console]::IsOutputRedirected) {
+        if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.agentos\cloud-upload-20261203\private\cloud-sync-profile.json')) {
+            throw '已有原管理员同步，不安装成员任务。'
+        }
+        & $runtime -Mode Setup
+    }
+    if ($TeamAction -eq 'Check') { $env:AGENTOS_CHECK_WRAPPER='1' }
     & $TeamPython -I -B -X utf8 (Join-Path $PSScriptRoot 'team_cloud.py') ($TeamAction.ToLowerInvariant())
-    exit $LASTEXITCODE
+    $result=$LASTEXITCODE
+    if ($TeamAction -eq 'Check' -and $result -in @(0,3)) {
+        try { & $runtime -Mode Check }
+        catch { Write-Host "CHECK INCOMPLETE  $($_.Exception.Message)"; exit 2 }
+        if ($result -eq 3) { Write-Host 'WAITING FIRST SYNC  设置已完成。请保持联网，约 10 分钟后再检查，无需重复接入。' }
+        else { Write-Host 'CHECK OK' }
+    }
+    exit $result
 }
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path

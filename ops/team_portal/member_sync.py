@@ -77,6 +77,11 @@ def enroll(uid, password, opener=None):
     if (h.get('service') != 'agentos-portal' or h.get('mode') != 'cloud'
             or not h.get('https_entry') or not h.get('instance')):
         raise ValueError('无法确认团队 HTTPS 入口。')
+    # A device token changes the next local Feishu round. Prove server support
+    # before submitting the password or creating a token. Never delete a binding.
+    from .onboarding import needs_feishu_budget
+    if needs_feishu_budget() and h.get('feishu_device_budget') is not True:
+        raise EnrollmentError('网站尚未确认飞书设备额度权限。为保留本机采集，暂不接入。请管理员先核对网站补丁，无需重填密钥。')
     csrf = call('/api/login', {'id':uid, 'password':password})['csrf']
     try:
         user = call('/api/me')['user']

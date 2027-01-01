@@ -38,6 +38,11 @@ class TeamUpdateTests(unittest.TestCase):
         entry = self.team / ENTRY
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_bytes((ROOT / ENTRY).read_bytes().replace(b"\r\n", b"\n"))
+        # This fixture only tests Git. Runtime provisioning has dedicated tests.
+        if WIN:
+            self.write(self.team, "ops/windows/team_runtime.ps1", "param([string]$Mode)\nWrite-Host 'checked runtime fixture'")
+        else:
+            self.write(self.team, "ops/mac_runtime.py", "print('checked runtime fixture')")
         for name in (PROFILE, RAW, "app.txt"):
             self.write(self.team, name, "base")
         self.commit(self.team)
@@ -87,6 +92,43 @@ class TeamUpdateTests(unittest.TestCase):
             self.assertEqual((self.local / "app.txt").read_bytes(), (self.team / "app.txt").read_bytes())
         else:
             self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), head)
+
+    def test_template_commits_and_deleted_notes_are_preserved(self):
+        template = "spaces/me/kb/templates/合同 标准版.DOCX"
+        self.write(self.local, template, "private template")
+        self.write(self.local, "spaces/me/kb/templates/.gitkeep", "")
+        self.commit(self.local)
+        self.advance()
+        (self.local / PROFILE).unlink()
+        (self.local / "spaces/me/kb/templates/.gitkeep").unlink()
+        self.update()
+        self.assertFalse((self.local / PROFILE).exists())
+        self.assertEqual((self.local / template).read_text().strip(), "private template")
+
+    def test_renamed_old_note_keeps_both_paths_in_their_local_state(self):
+        self.advance()
+        moved=self.local / "spaces/me/kb/搬家.md"
+        (self.local / PROFILE).rename(moved)
+        self.update()
+        self.assertTrue(moved.is_file())
+        self.assertFalse((self.local / PROFILE).exists())
+
+    def test_private_script_and_executable_bit_are_not_notes(self):
+        self.advance()
+        self.write(self.local,"spaces/me/kb/templates/bad.ps1","not a template")
+        self.commit(self.local)
+        self.update(False)
+
+    def test_local_only_commit_not_in_the_team_must_not_replace_code(self):
+        self.write(self.local,"app.txt","changed program")
+        self.commit(self.local)
+        self.update(False)
+
+    def test_executable_note_is_rejected(self):
+        self.advance()
+        self.git(self.local,"update-index","--chmod=+x",PROFILE)
+        self.git(self.local,"commit","-m","unsafe")
+        self.update(False)
 
     def test_modified_profile_and_new_chinese_notes(self):
         self.advance()
@@ -150,6 +192,29 @@ class TeamUpdateTests(unittest.TestCase):
         self.write(self.local, "tools", "private")
         self.advance("tools/sample.txt")
         self.update(False)
+
+    def test_verified_daily_bundle_refuses_mismatch(self):
+        self.advance()
+        data = self.team.parent / "team offline.bundle"
+        self.git(self.team,"bundle","create",str(data),"refs/heads/main")
+        self.env["AGENTOS_UPDATE_BUNDLE"]=str(data)
+        self.env["AGENTOS_UPDATE_COMMIT"]="e"*40
+        self.update(False)
+        self.env["AGENTOS_UPDATE_COMMIT"]=self.git(self.team,"rev-parse","HEAD").strip().decode()
+        self.update()
+
+    def test_https_mirror_requires_exact_pin_after_main_outage(self):
+        self.advance()
+        source = "https://github.com/19507429700/agentos-" + APP + ".git"
+        self.git(self.local,"config","--local","--unset-all","url."+self.team.as_uri()+".insteadOf")
+        self.git(self.local,"config","--local","url."+(self.team.parent/"unreachable").as_uri()+".insteadOf",source)
+        mirror="https://backup.invalid/office.git"
+        self.git(self.local,"config","--local","url."+self.team.as_uri()+".insteadOf",mirror)
+        self.git(self.local,"config","--local","agentos.mirrorUrl",mirror)
+        self.git(self.local,"config","--local","agentos.mirrorCommit","0"*40)
+        self.update(False)
+        self.git(self.local,"config","--local","agentos.mirrorCommit",self.git(self.team,"rev-parse","HEAD").strip().decode())
+        self.update()
 
     def test_up_to_date(self):
         head = self.git(self.local, "rev-parse", "HEAD")

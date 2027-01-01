@@ -566,6 +566,8 @@ class CollectFeishuTest(unittest.TestCase):
         self.assertIn("新存 1 份", collect_feishu.collect_docs(self.st, self.raw, http, now=self.t0 + 4100, fetch=fetch))
 
     def test_sheet_bitable_and_my_docs_listing(self):
+        # The renderer uses local time. A fixed UTC instant can be yesterday on the runner.
+        signed_at = int(datetime(2025, 11, 5, 7, 46, 40).timestamp() * 1000)
         def http(method, url, form=None, headers=None, json_body=None):
             if url == fu.TOKEN_URL:
                 return self.http(method, url, form, headers)
@@ -608,7 +610,7 @@ class CollectFeishuTest(unittest.TestCase):
                                                      {"field_name": "照片", "type": 17}, {"field_name": "标签", "type": 4}]}}
             if "/records?" in url:
                 return {"code": 0, "data": {"items": [{"fields": {
-                    "名称": [{"type": "text", "text": "A 公司"}], "签约日": 1762300000000,
+                    "名称": [{"type": "text", "text": "A 公司"}], "签约日": signed_at,
                     "照片": [{"file_token": "f1", "name": "门头.jpg", "type": "image/jpeg", "url": "https://open.feishu.cn/x/f1"},
                              {"file_token": "f2", "name": "合同.pdf", "type": "application/pdf"}],
                     "标签": ["老客户", "重点"]}}]}}
@@ -620,7 +622,7 @@ class CollectFeishuTest(unittest.TestCase):
         sheet = self.read("表格-报价表-234567.md")
         self.assertIn("## Q4\n\n| 客户 | 金额 |\n|---|---|\n| A 公司 | 30000 |\n| B 公司 | 1.5 |", sheet)
         base = self.read("多维表格-客户库-n12345.md")
-        self.assertIn("| A 公司 | 2025-11-05", base)
+        self.assertIn("| A 公司 | 2025-11-05 07:46 |", base)
         self.assertIn("![图1](spaces/me/raw/feishu/2026-11-03/多维表格-客户库-n12345-图片/01.jpg) [附件] 合同.pdf", base)
         self.assertIn("| 老客户、重点 |", base)
         self.assertTrue((self.raw / "feishu/2026-11-03/文档-周报-567890.md").exists())

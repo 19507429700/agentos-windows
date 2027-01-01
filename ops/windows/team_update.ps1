@@ -1,10 +1,31 @@
 ﻿# Fetch retries never repeat the merge. No global network or proxy changes.
 [CmdletBinding()]
-param([string]$InstallDir)
-if (!$PSBoundParameters.ContainsKey('InstallDir')) { $InstallDir = Join-Path $PSScriptRoot '..\..' }
+param([string]$InstallDir, [switch]$Bootstrap)
+$source='https://github.com/19507429700/agentos-windows.git'
+if ($Bootstrap) {
+    if ($PSBoundParameters.ContainsKey('InstallDir')) {throw '首次补齐仅支持默认安装目录。'}
+    $seed=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+    $InstallDir=Join-Path $env:USERPROFILE 'AgentOS'
+    if (!(Test-Path -LiteralPath (Join-Path $InstallDir '.git') -PathType Container) -or
+        !(Test-Path -LiteralPath (Join-Path $InstallDir 'ops\collect_feishu.py') -PathType Leaf) -or
+        ((Get-Item -LiteralPath $InstallDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $seed -eq (Resolve-Path -LiteralPath $InstallDir).Path) {
+        throw '未找到可补齐的原 Git 安装。请保留原目录，不要在安装目录内运行 bootstrap。'
+    }
+    $origin=git -C $seed config --local --get remote.origin.url
+    if ($LASTEXITCODE -or $origin -cne $source) {throw '更新来源与 Windows 原仓库不符。'}
+    $expected=git -C $seed rev-parse --verify 'refs/remotes/origin/main^{commit}'
+    if ($LASTEXITCODE -or $expected -notmatch '^[a-f0-9]{40}$') {throw '无法确认来源 main。'}
+    $seedHead=git -C $seed rev-parse --verify 'HEAD^{commit}'
+    if ($LASTEXITCODE -or $expected -ne $seedHead) {throw '临时副本不是原仓库 main。'}
+    git -C $seed diff --quiet HEAD -- Team-Cloud.cmd Team-Update.cmd ops/windows/team_update.ps1
+    if ($LASTEXITCODE) {throw '临时更新入口已改变，请重新获取。'}
+} elseif (!$PSBoundParameters.ContainsKey('InstallDir')) {
+    $InstallDir = Join-Path $PSScriptRoot '..\..'
+}
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $InstallDir
-if(!(Test-Path -LiteralPath '.git') -or !(Test-Path -LiteralPath 'ops\windows\team_update.ps1' -PathType Leaf)){
+if(!(Test-Path -LiteralPath '.git') -or (!$Bootstrap -and !(Test-Path -LiteralPath 'ops\windows\team_update.ps1' -PathType Leaf))){
     throw '未找到 Windows 团队版安装目录，请核对 AgentOS 文件夹。'
 }
 
@@ -36,31 +57,38 @@ function Assert-AgentOSUpdateReady {
 $startHead=git rev-parse --verify 'HEAD^{commit}'
 if ($LASTEXITCODE -ne 0 -or !$startHead) {throw '无法核对本机版本。'}
 Assert-AgentOSUpdateReady
-$source='https://github.com/19507429700/agentos-windows.git'
-$net=@('-c','http.lowSpeedLimit=100','-c','http.lowSpeedTime=30')
-$target=$null
-foreach($attempt in 1..3){
-    Write-Host "正在从 GitHub 获取团队更新，第 $attempt 次。"
-    if($attempt -eq 2){$net+=@('-c','http.version=HTTP/1.1')}
-    git @net fetch --no-tags --no-recurse-submodules $source refs/heads/main
-    if(!$LASTEXITCODE){
-        $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
-        if($LASTEXITCODE){throw '未能核实最新版本。'}
-        break
-    }
-    if($attempt -lt 3){Start-Sleep -Seconds $attempt}
-}
-if(!$target){
-    $mirror=git config --local --get agentos.mirrorUrl
-    $pin=git config --local --get agentos.mirrorCommit
-    if(!$mirror -or $mirror -notmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[\w./-]+$' -or !$pin -or $pin -notmatch '^[0-9a-f]{40}$'){
-        throw 'GitHub 连接失败，尚无已核实的团队镜像。请检查网络或代理后重试。没有合并代码。'
-    }
-    Write-Host '正在从团队镜像获取管理员指定的版本。'
-    git @net fetch --no-tags --no-recurse-submodules $mirror refs/heads/main
-    if($LASTEXITCODE){throw '镜像连接失败。'}
+if ($Bootstrap) {
+    # Reuse the official clone rather than fetching a second time over the network.
+    git fetch --no-tags --no-recurse-submodules $seed refs/heads/main
+    if ($LASTEXITCODE) {throw '无法读取临时仓库，未合并。'}
     $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
-    if($LASTEXITCODE -or $target -ne $pin){throw '镜像与指定版本不符，不合并。'}
+    if ($LASTEXITCODE -or $target -ne $expected) {throw '来源版本变化，未合并。'}
+} else {
+    $net=@('-c','http.lowSpeedLimit=100','-c','http.lowSpeedTime=30')
+    $target=$null
+    foreach($attempt in 1..3){
+        Write-Host "正在从 GitHub 获取团队更新，第 $attempt 次。"
+        if($attempt -eq 2){$net+=@('-c','http.version=HTTP/1.1')}
+        git @net fetch --no-tags --no-recurse-submodules $source refs/heads/main
+        if(!$LASTEXITCODE){
+            $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
+            if($LASTEXITCODE){throw '未能核实最新版本。'}
+            break
+        }
+        if($attempt -lt 3){Start-Sleep -Seconds $attempt}
+    }
+    if(!$target){
+        $mirror=git config --local --get agentos.mirrorUrl
+        $pin=git config --local --get agentos.mirrorCommit
+        if(!$mirror -or $mirror -notmatch '^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[\w./-]+$' -or !$pin -or $pin -notmatch '^[0-9a-f]{40}$'){
+            throw 'GitHub 连接失败，尚无已核实的团队镜像。请检查网络或代理后重试。没有合并代码。'
+        }
+        Write-Host '正在从团队镜像获取管理员指定的版本。'
+        git @net fetch --no-tags --no-recurse-submodules $mirror refs/heads/main
+        if($LASTEXITCODE){throw '镜像连接失败。'}
+        $target=git rev-parse --verify 'FETCH_HEAD^{commit}'
+        if($LASTEXITCODE -or $target -ne $pin){throw '镜像与指定版本不符，不合并。'}
+    }
 }
 if($target -notmatch '^[0-9a-f]{40}$'){throw '版本格式不正确。'}
 # Compare just the team's changes to the common ancestor. Personal backup
@@ -113,4 +141,12 @@ git -c user.name=AgentOS -c user.email=agentos@localhost merge --ff --no-edit --
 if($LASTEXITCODE){throw '合并未完成，请保留现场并联系管理员。不会自动覆盖。'}
 git merge-base --is-ancestor $target HEAD
 if($LASTEXITCODE){throw '未能核实团队版本，请保留现场。'}
-Write-Host "UPDATE OK  已包含团队版本 $target。下轮同步自动使用新程序，无需重新绑定。"
+if ($Bootstrap) {
+    foreach ($file in 'Team-Cloud.cmd','Team-Update.cmd','ops\windows\team_update.ps1','ops\windows\team_cloud.py','ops\collect_feishu.py') {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw '更新文件不完整，请保留现场。'}
+    }
+    git diff --quiet --no-ext-diff $target -- Team-Cloud.cmd Team-Update.cmd ops/windows/team_update.ps1 ops/windows/team_cloud.py ops/collect_feishu.py
+    if ($LASTEXITCODE) {throw '本机文件与目标版本不一致，请核对。'}
+}
+Write-Host "UPDATE OK  已包含团队版本 $target。已接入的电脑下轮使用新版，无需重新绑定。"
+if ($Bootstrap) { Write-Host '两个入口已就绪。仅更新请用 Team-Update.cmd，需要接入云端请本人运行 Team-Cloud.cmd。' }

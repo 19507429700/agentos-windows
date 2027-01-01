@@ -164,6 +164,8 @@ class LegacyCommands(unittest.TestCase):
         self.prepare()
         self.git(self.work,'config','--global','--unset-all','url.'+self.team.as_uri()+'.insteadOf')
         self.git(self.work,'config','--global','url.'+(self.work/'unreachable').as_uri()+'.insteadOf',URL)
+        # The test transport changed. Git remote -v expands insteadOf.
+        self.remotes=self.git(self.local,'remote','-v')
         trace=self.work/'trace.log'
         self.env['GIT_TRACE']=trace.as_posix()
         out=self.launch(BOOT)
@@ -202,6 +204,17 @@ class LegacyCommands(unittest.TestCase):
         self.success(BOOT)
         self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), head)
         self.assertEqual(self.git(self.local, 'diff', '--name-only', self.target, '--', 'spaces/me/kb/profile.md'), 'spaces/me/kb/profile.md')
+
+    def test_cmd_returns_real_exit_status(self):
+        folder=self.work/'rc probe'
+        folder.mkdir()
+        shutil.copy2(ROOT/'Team-Update.cmd',folder/'Team-Update.cmd')
+        tool=folder/'ops/windows/team_update.ps1'
+        tool.parent.mkdir(parents=True)
+        for rc in (4,1,0):
+            tool.write_text('param([switch]$Bootstrap)\nexit '+str(rc)+'\n','ascii')
+            run=self.launch('& "'+str(folder/'Team-Update.cmd')+'" bootstrap')
+            self.assertEqual(run.returncode,rc,run.stdout)
 
     def test_cmd_never_waits_for_key_on_open_pipe(self):
         self.prepare()

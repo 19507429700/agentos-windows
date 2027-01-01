@@ -90,7 +90,7 @@ class LegacyCommands(unittest.TestCase):
     def success(self, command):
         run = self.launch(command)
         self.assertEqual(run.returncode, 0, run.stdout[-1200:])
-        self.assertIn(b'UPDATE OK', run.stdout, run.stdout[-1200:])
+        self.assertEqual(run.stdout.count(b'UPDATE OK'), 1, run.stdout[-1200:])
         self.assertIn(self.target.encode(), run.stdout)
         self.assertNotIn(b'SETUP CONFIGURED', run.stdout)
         self.git(self.local, 'merge-base', '--is-ancestor', self.target, 'HEAD')
@@ -114,21 +114,48 @@ class LegacyCommands(unittest.TestCase):
         self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), head)
         self.assertEqual(self.git(self.local, 'diff', '--name-only', self.target, '--', 'spaces/me/kb/profile.md'), 'spaces/me/kb/profile.md')
 
+    def test_upgrade_in_place_keeps_old_cmd_return_offset(self):
+        previous = self.git(ROOT, 'show', BEFORE + ':Team-Update.cmd')
+        for sep in ('\n', '\r\n'):
+            offset = previous.replace('\n', sep).index('if errorlevel')
+            current = (ROOT / 'Team-Update.cmd').read_text('ascii').replace('\n', sep)
+            self.assertTrue(current[offset:].startswith('exit /b %errorlevel%'))
+
     def test_existing_326_runs_installed_command_and_keeps_binding(self):
         self.prepare(BEFORE)
         path = self.home / ('AgentOS-TeamSync/binding.dat' if WIN else '.agentos/team-cloud/device.json')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'fake binding')
-        pause = self.home / 'pause-fixture'
-        pause.write_bytes(b'paused')
+        config = self.home / '.agentos' / 'bridge.env'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_bytes(b'fixture only')
         run = self.launch(UPDATE)
         self.assertEqual(run.returncode, 0, run.stdout[-1200:])
-        self.assertIn(b'UPDATE OK', run.stdout)
+        self.assertEqual(run.stdout.count(b'UPDATE OK'), 1, run.stdout[-1200:])
         self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), self.target)
         self.assertEqual(path.read_bytes(), b'fake binding')
-        self.assertEqual(pause.read_bytes(), b'paused')
+        self.assertEqual(config.read_bytes(), b'fixture only')
+        self.assertEqual(self.git(self.local, 'remote', '-v'), self.remotes)
         for key, val in self.files.items():
             self.assertEqual(key.read_bytes(), val)
+
+    def test_upgrade_325_with_blocked_old_updater(self):
+        # Older update commands rejected edits to ordinary Markdown profiles.
+        self.prepare('54a68eb2d628d5384b1b71d53021ea5790863af8' if WIN else '23aa7b6a52187f160f1fa4f8c2bbf5d3353ab988')
+        self.assertTrue((self.local / LEGACY[1]).is_file())
+        self.success(BOOT)
+
+    def test_non_note_edits_block_before_merge(self):
+        self.prepare()
+        path = self.local / 'ops/collect_feishu.py'
+        personal = path.read_bytes() + b'\n# local changes\n'
+        path.write_bytes(personal)
+        run = self.launch(BOOT)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn(b'UPDATE OK', run.stdout)
+        self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), self.start)
+        self.assertEqual(path.read_bytes(), personal)
+        self.intact()
 
     def test_new_file_collision_stops_before_merge(self):
         self.prepare(committed=True)
